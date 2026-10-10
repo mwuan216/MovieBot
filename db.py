@@ -2,7 +2,7 @@ import sqlite3
 import os
 from urllib.parse import urlparse
 
-DB_FILE = "user_vault.db"
+DB_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "user_vault.db")
 
 def init_db():
     conn = sqlite3.connect(DB_FILE)
@@ -17,8 +17,18 @@ def init_db():
             UNIQUE(user_id, alias)
         )
     """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS download_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            title TEXT,
+            file_size_bytes INTEGER DEFAULT 0,
+            downloaded_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
     conn.commit()
     conn.close()
+
 
 def add_source(user_id: int, alias: str, referer_url: str):
     conn = sqlite3.connect(DB_FILE)
@@ -27,18 +37,105 @@ def add_source(user_id: int, alias: str, referer_url: str):
         INSERT INTO sources (user_id, alias, referer_url, is_active)
         VALUES (?, ?, ?, 0)
         ON CONFLICT(user_id, alias) DO UPDATE SET referer_url=excluded.referer_url
-    """, (user_id, alias.lower(), referer_url))
+    """, (user_id, alias.strip().lower(), referer_url.strip()))
     conn.commit()
     conn.close()
 
-def get_user_referer(user_id: int, stream_url: str) -> str:
+def list_sources(user_id: int):
     conn = sqlite3.connect(DB_FILE)
     cursor = conn.cursor()
+    cursor.execute("""
+        SELECT alias, referer_url, is_active FROM sources
+        WHERE user_id = ? ORDER BY id DESC
+    """, (user_id,))
+    rows = cursor.fetchall()
+    conn.close()
+    return [{"alias": r[0], "referer_url": r[1], "is_active": bool(r[2])} for r in rows]
+
+def delete_source(user_id: int, alias: str) -> bool:
+    conn = sqlite3.connect(DB_FILE)
+    cursor = conn.cursor()
+    cursor.execute("DELETE FROM sources WHERE user_id = ? AND alias = ?", (user_id, alias.strip().lower()))
+    changed = cursor.rowcount > 0
+    conn.commit()
+    conn.close()
+    return changed
+
+def set_active_source(user_id: int, alias: str) -> bool:
+    conn = sqlite3.connect(DB_FILE)
+    cursor = conn.cursor()
+    cursor.execute("UPDATE sources SET is_active = 0 WHERE user_id = ?", (user_id,))
+    cursor.execute("UPDATE sources SET is_active = 1 WHERE user_id = ? AND alias = ?", (user_id, alias.strip().lower()))
+    changed = cursor.rowcount > 0
+    conn.commit()
+    conn.close()
+    return changed
+
+def get_best_referer(user_id: int, stream_url: str) -> str:
+    conn = sqlite3.connect(DB_FILE)
+    cursor = conn.cursor()
+
+    # 1. Kiểm tra nguồn đang kích hoạt chủ động
     cursor.execute("SELECT referer_url FROM sources WHERE user_id = ? AND is_active = 1 LIMIT 1", (user_id,))
     row = cursor.fetchone()
-    conn.close()
-    if row:
+    if row and row[0]:
+        conn.close()
         return row[0]
-    
+
+    # 2. Kiểm tra xem domain của stream có khớp với bất kỳ nguồn nào đã lưu không
+    cursor.execute("SELECT alias, referer_url FROM sources WHERE user_id = ?", (user_id,))
+    all_sources = cursor.fetchall()
+    conn.close()
+
     parsed = urlparse(stream_url)
+    stream_netloc = parsed.netloc.lower()
+    for alias, ref in all_sources:
+        ref_netloc = urlparse(ref).netloc.lower()
+        if alias in stream_netloc or (ref_netloc and ref_netloc in stream_netloc):
+            return ref
+
+    # 3. Mặc định trả về origin/netloc
     return f"{parsed.scheme}://{parsed.netloc}/"
+
+def record_download(user_id: int, title: str, file_size_bytes: int):
+    conn = sqlite3.connect(DB_FILE)
+    cursor = conn.cursor()
+    cursor.execute("""
+        INSERT INTO download_history (user_id, title, file_size_bytes)
+        VALUES (?, ?, ?)
+    """, (user_id, title, file_size_bytes))
+    conn.commit()
+    conn.close()
+
+def get_download_stats(user_id: int = None) -> dict:
+    conn = sqlite3.connect(DB_FILE)
+    cursor = conn.cursor()
+
+    # Tổng cộng
+    if user_id:
+        cursor.execute("SELECT COUNT(*), COALESCE(SUM(file_size_bytes), 0) FROM download_history WHERE user_id = ?", (user_id,))
+    else:
+        cursor.execute("SELECT COUNT(*), COALESCE(SUM(file_size_bytes), 0) FROM download_history")
+    total_count, total_bytes = cursor.fetchone()
+
+    # Hôm nay
+    if user_id:
+        cursor.execute("""
+            SELECT COUNT(*), COALESCE(SUM(file_size_bytes), 0) FROM download_history
+            WHERE user_id = ? AND date(downloaded_at, 'localtime') = date('now', 'localtime')
+        """, (user_id,))
+    else:
+        cursor.execute("""
+            SELECT COUNT(*), COALESCE(SUM(file_size_bytes), 0) FROM download_history
+            WHERE date(downloaded_at, 'localtime') = date('now', 'localtime')
+        """)
+    today_count, today_bytes = cursor.fetchone()
+
+    conn.close()
+    return {
+        "total_count": total_count,
+        "total_bytes": total_bytes,
+        "today_count": today_count,
+        "today_bytes": today_bytes,
+    }
+
