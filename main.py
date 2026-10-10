@@ -1,6 +1,7 @@
 import sys
 import os
 import re
+from urllib.parse import urlparse
 
 if sys.platform.startswith("win"):
     sys.stdout.reconfigure(encoding="utf-8")
@@ -9,34 +10,22 @@ if sys.platform.startswith("win"):
 import asyncio
 import time
 
-try:
-    loop = asyncio.get_event_loop()
-except RuntimeError:
-    loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(loop)
-
 from pyrogram import Client, filters
 from pyrogram.types import Message
 import config
-import db
-from downloader import (
-    extract_available_resolutions,
-    download_with_format_id,
-    make_progress_bar
-)
-
-db.init_db()
+from sniffer import sniff_video_streams
+from downloader import download_stream, make_progress_bar
 
 app = Client(
     "my_movie_vault",
     api_id=config.API_ID,
     api_hash=config.API_HASH,
-    workers=6
+    workers=10,             # Tăng workers socket
+    max_concurrent_transmissions=6
 )
 
-# Khóa kiểm soát: Chỉ nhận lệnh từ bạn và trong đúng nhóm chỉ định
 ALLOWED_CHAT_FILTER = filters.me & filters.chat(config.CONTROL_GROUP_ID)
-PENDING_TASKS = {}
+SNIFFED_TASKS = {}
 
 
 class UploadTracker:
@@ -46,7 +35,7 @@ class UploadTracker:
 
     async def callback(self, current, total):
         now = time.time()
-        if now - self.last_update < 3.5 and current != total:
+        if now - self.last_update < 4.0 and current != total:
             return
         self.last_update = now
 
@@ -65,7 +54,7 @@ class UploadTracker:
             pass
 
 
-async def execute_download_and_upload(client: Client, status_msg: Message, stream_url: str, referer: str, format_id: str, label: str):
+async def run_pipeline(client: Client, status_msg: Message, stream_info: dict):
     current_loop = asyncio.get_running_loop()
     file_paths = []
 
@@ -80,11 +69,12 @@ async def execute_download_and_upload(client: Client, status_msg: Message, strea
     try:
         file_paths, title = await current_loop.run_in_executor(
             None,
-            download_with_format_id,
-            stream_url,
-            referer,
-            format_id,
-            f"vid_{status_msg.id}",
+            download_stream,
+            stream_info["url"],
+            stream_info.get("referer", ""),
+            stream_info.get("origin", ""),
+            stream_info.get("cookie", ""),
+            f"web_vid_{status_msg.id}",
             config.DOWNLOAD_DIR,
             sync_progress_callback
         )
@@ -98,15 +88,32 @@ async def execute_download_and_upload(client: Client, status_msg: Message, strea
             await client.send_video(
                 chat_id="me",
                 video=file_path,
-                caption=f"🎬 **{title}{part_suffix}** [{label}]\n💾 `{part_size_mb:.1f} MB`\n🌐 {referer}",
+                caption=f"🎬 **{title}{part_suffix}**\n💾 `{part_size_mb:.1f} MB`\n🌐 {stream_info.get('referer', '')}",
                 supports_streaming=True,
                 progress=tracker.callback
             )
 
-        await status_msg.edit_text(f"✅ Đã lưu thành công **{title}** [{label}] vào Saved Messages!")
+        await status_msg.edit_text(
+            f"✅ Đã lưu thành công **{title}** vào Saved Messages!\n"
+            f"💡 Phiên quét vẫn được lưu. Bạn có thể gõ tiếp `/get <số>` để tải luồng khác."
+        )
 
     except Exception as e:
-        await status_msg.edit_text(f"❌ Lỗi tải: `{str(e)}`")
+        import traceback
+        full_tb = traceback.format_exc()
+        # Lấy dòng thông báo chi tiết nhất từ traceback
+        lines = [line.strip() for line in full_tb.splitlines() if line.strip()]
+        error_detail = lines[-1] if lines else repr(e)
+        if len(lines) >= 2:
+            error_detail = f"{lines[-2]}\n{lines[-1]}"
+
+        # Loại bỏ mã màu ANSI
+        clean_err = re.sub(r'\x1b\[[0-9;]*[a-zA-Z]', '', error_detail)
+
+        await status_msg.edit_text(
+            f"❌ **Luồng này lỗi:**\n`{clean_err[:350]}`\n\n"
+            f"👉 Bạn có thể thử gõ tiếp `/get <số_khác>` trong danh sách."
+        )
 
     finally:
         for f in file_paths:
@@ -116,94 +123,86 @@ async def execute_download_and_upload(client: Client, status_msg: Message, strea
 
 @app.on_message(filters.me & filters.command("id"))
 async def cmd_get_id(client: Client, message: Message):
-    await message.reply_text(f"🏷 ID của nhóm này:\n`{message.chat.id}`")
+    await message.reply_text(f"🏷 Chat ID:\n`{message.chat.id}`")
+
+
+@app.on_message(ALLOWED_CHAT_FILTER & filters.command("cancel"))
+async def cmd_cancel(client: Client, message: Message):
+    chat_id = message.chat.id
+    if chat_id in SNIFFED_TASKS:
+        SNIFFED_TASKS.pop(chat_id, None)
+        await message.reply_text("🗑 **Đã hủy phiên quét hiện tại.**")
+    else:
+        await message.reply_text("ℹ️ Không có phiên quét nào đang hoạt động.")
 
 
 @app.on_message(ALLOWED_CHAT_FILTER & filters.command("save"))
 async def cmd_save(client: Client, message: Message):
-    """
-    Cú pháp: /save <link_m3u8> <link_trang>
-    """
+    chat_id = message.chat.id
     urls = re.findall(r"https?://[^\s]+", message.text)
     if not urls:
-        await message.reply_text("💡 Cú pháp: `/save <URL_của_file> <URL_của_trang>`")
+        await message.reply_text("💡 Cú pháp: `/save <URL_trang_web_chứa_video>`")
         return
 
-    stream_url = urls[0]
-    active_referer = urls[1] if len(urls) > 1 else db.get_user_referer(message.from_user.id, stream_url)
+    if chat_id in SNIFFED_TASKS:
+        SNIFFED_TASKS.pop(chat_id, None)
 
-    status = await message.reply_text("🔍 **Đang kiểm tra luồng video...**")
-    current_loop = asyncio.get_running_loop()
+    page_url = urls[0]
+    status = await message.reply_text("🌐 **Đang mở trình duyệt và bắt luồng video...**")
 
-    try:
-        title, formats = await current_loop.run_in_executor(
-            None, extract_available_resolutions, stream_url, active_referer
-        )
+    streams = await sniff_video_streams(page_url)
 
-        # 1. NẾU CHỈ CÓ 1 CHẤT LƯỢNG (HOẶC STREAM KHÔNG PHÂN TẦNG) -> TỰ TẢI NGAY
-        if len(formats) <= 1:
-            format_id = formats[0]["format_id"] if len(formats) == 1 else None
-            label = formats[0]["resolution"] if len(formats) == 1 else "Auto"
-            await status.edit_text(f"⚡ Phát hiện 1 chất lượng duy nhất (**{label}**). Đang tự động tải...")
-            await execute_download_and_upload(client, status, stream_url, active_referer, format_id, label)
-            return
+    if not streams:
+        await status.edit_text("❌ Không tìm thấy luồng phát khả dụng nào.")
+        return
 
-        # 2. NẾU CÓ NHIỀU CHẤT LƯỢNG -> HIỆN MENU ĐỂ BẠN CHỌN
-        PENDING_TASKS[message.chat.id] = {
-            "stream_url": stream_url,
-            "referer": active_referer,
-            "formats": formats,
-            "title": title
-        }
+    if len(streams) == 1:
+        await status.edit_text("⚡ Tìm thấy 1 luồng duy nhất. Bắt đầu tải ngay...")
+        await run_pipeline(client, status, streams[0])
+        return
 
-        lines = [f"🎬 **{title}**\n", "📊 **Nguồn có nhiều độ phân giải, hãy chọn:**\n"]
-        for idx, f in enumerate(formats, start=1):
-            size_str = f" (~{f['est_size_mb']} MB)" if f['est_size_mb'] > 0 else ""
-            lines.append(f"**[{idx}]** `{f['resolution']}`{size_str}")
+    SNIFFED_TASKS[chat_id] = {
+        "page_url": page_url,
+        "streams": streams
+    }
 
-        lines.append("\n👉 Gõ lệnh để tải: `/get <số>` (Ví dụ: `/get 1`)")
-        await status.edit_text("\n".join(lines))
+    lines = ["🎬 **Tìm thấy các luồng video sau:**\n"]
+    for idx, s in enumerate(streams, start=1):
+        parsed = urlparse(s['url'])
+        filename = parsed.path.split('/')[-1] or "stream"
+        lines.append(f"**[{idx}]** `{s['type']}` — `{filename[:35]}`")
 
-    except Exception as e:
-        await status.edit_text(f"❌ Lỗi kết nối luồng: `{str(e)}`")
+    lines.append("\n👉 Gõ `/get <số>` để tải hoặc `/cancel` để hủy bỏ.")
+    await status.edit_text("\n".join(lines))
 
 
 @app.on_message(ALLOWED_CHAT_FILTER & filters.command("get"))
-async def cmd_download_selected(client: Client, message: Message):
-    """
-    Cú pháp: /get <số>
-    """
+async def cmd_get(client: Client, message: Message):
     chat_id = message.chat.id
-    if chat_id not in PENDING_TASKS:
-        await message.reply_text("⚠️ Chưa có phiên quét nào. Hãy gửi lệnh `/save` trước.")
+    if chat_id not in SNIFFED_TASKS:
+        await message.reply_text("⚠️ Chưa có phiên quét nào. Hãy gửi `/save <URL_trang_web>` trước.")
         return
 
     if len(message.command) < 2:
-        await message.reply_text("💡 Cú pháp: `/get <số>` (Ví dụ: `/get 1`)")
+        await message.reply_text("💡 Cú pháp: `/get <số>`")
         return
 
-    task = PENDING_TASKS[chat_id]
-    selection = message.command[1].strip()
-
+    task = SNIFFED_TASKS[chat_id]
     try:
-        choice_idx = int(selection) - 1
-        formats = task.get("formats", [])
-        if choice_idx < 0 or choice_idx >= len(formats):
-            await message.reply_text("❌ Lựa chọn không hợp lệ!")
+        idx = int(message.command[1].strip()) - 1
+        streams = task["streams"]
+        if idx < 0 or idx >= len(streams):
+            await message.reply_text(f"❌ Số không hợp lệ (Chỉ từ 1 đến {len(streams)})!")
             return
-        format_id = formats[choice_idx]["format_id"]
-        selected_label = formats[choice_idx]["resolution"]
+        selected = streams[idx]
     except ValueError:
         await message.reply_text("❌ Vui lòng nhập số hợp lệ.")
         return
 
-    status = await message.reply_text(f"⏳ Đang kết nối tải bản **{selected_label}**...")
-    await execute_download_and_upload(
-        client, status, task["stream_url"], task["referer"], format_id, selected_label
-    )
-    PENDING_TASKS.pop(chat_id, None)
+    status = await message.reply_text(f"⏳ Đang kết nối luồng **[{idx + 1}]**...")
+    await run_pipeline(client, status, selected)
 
 
 if __name__ == "__main__":
-    print("Userbot is running and locked to Control Group...")
+    print("Userbot is running...")
     app.run()
