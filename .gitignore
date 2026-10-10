@@ -1,0 +1,10 @@
+*.json
+__pycache__/
+jobs/
+downloads/
+output/
+log/
+*.bak
+*.*.bak
+*.session
+venv/
