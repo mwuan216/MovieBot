@@ -2,7 +2,6 @@ import sys
 import os
 import re
 
-# Ép console Windows sử dụng UTF-8
 if sys.platform.startswith("win"):
     sys.stdout.reconfigure(encoding="utf-8")
     sys.stderr.reconfigure(encoding="utf-8")
@@ -35,7 +34,7 @@ app = Client(
     workers=6
 )
 
-# Khóa bot: Chỉ nhận tin nhắn của bạn và chỉ trong Group điều khiển chỉ định
+# Khóa kiểm soát: Chỉ nhận lệnh từ bạn và trong đúng nhóm chỉ định
 ALLOWED_CHAT_FILTER = filters.me & filters.chat(config.CONTROL_GROUP_ID)
 PENDING_TASKS = {}
 
@@ -67,7 +66,6 @@ class UploadTracker:
 
 
 async def execute_download_and_upload(client: Client, status_msg: Message, stream_url: str, referer: str, format_id: str, label: str):
-    """Hàm lõi phụ trách tải, theo dõi tiến trình và upload lên Saved Messages"""
     current_loop = asyncio.get_running_loop()
     file_paths = []
 
@@ -108,7 +106,7 @@ async def execute_download_and_upload(client: Client, status_msg: Message, strea
         await status_msg.edit_text(f"✅ Đã lưu thành công **{title}** [{label}] vào Saved Messages!")
 
     except Exception as e:
-        await status_msg.edit_text(f"❌ Lỗi tải file: `{str(e)}`")
+        await status_msg.edit_text(f"❌ Lỗi tải: `{str(e)}`")
 
     finally:
         for f in file_paths:
@@ -118,26 +116,23 @@ async def execute_download_and_upload(client: Client, status_msg: Message, strea
 
 @app.on_message(filters.me & filters.command("id"))
 async def cmd_get_id(client: Client, message: Message):
-    """Lấy ID của Group hiện tại"""
-    await message.reply_text(f"🏷 Chat ID của nhóm này là:\n`{message.chat.id}`")
+    await message.reply_text(f"🏷 ID của nhóm này:\n`{message.chat.id}`")
 
 
 @app.on_message(ALLOWED_CHAT_FILTER & filters.command("save"))
 async def cmd_save(client: Client, message: Message):
     """
     Cú pháp: /save <link_m3u8> <link_trang>
-    - Nếu có nhiều độ phân giải -> Hiện menu chọn
-    - Nếu chỉ có 1 độ phân giải -> Tự động tải luôn
     """
     urls = re.findall(r"https?://[^\s]+", message.text)
     if not urls:
-        await message.reply_text("💡 **Cú pháp:** `/save <URL_của_file> <URL_của_trang>`")
+        await message.reply_text("💡 Cú pháp: `/save <URL_của_file> <URL_của_trang>`")
         return
 
     stream_url = urls[0]
     active_referer = urls[1] if len(urls) > 1 else db.get_user_referer(message.from_user.id, stream_url)
 
-    status = await message.reply_text("🔍 **Đang quét các độ phân giải có sẵn từ server...**")
+    status = await message.reply_text("🔍 **Đang kiểm tra luồng video...**")
     current_loop = asyncio.get_running_loop()
 
     try:
@@ -145,15 +140,15 @@ async def cmd_save(client: Client, message: Message):
             None, extract_available_resolutions, stream_url, active_referer
         )
 
-        # TRƯỜNG HỢP 1: Chỉ có 1 chất lượng (hoặc không phân tầng) -> AUTO TẢI LUÔN
+        # 1. NẾU CHỈ CÓ 1 CHẤT LƯỢNG (HOẶC STREAM KHÔNG PHÂN TẦNG) -> TỰ TẢI NGAY
         if len(formats) <= 1:
             format_id = formats[0]["format_id"] if len(formats) == 1 else None
-            label = formats[0]["resolution"] if len(formats) == 1 else "Mặc định"
+            label = formats[0]["resolution"] if len(formats) == 1 else "Auto"
             await status.edit_text(f"⚡ Phát hiện 1 chất lượng duy nhất (**{label}**). Đang tự động tải...")
             await execute_download_and_upload(client, status, stream_url, active_referer, format_id, label)
             return
 
-        # TRƯỜNG HỢP 2: Có nhiều chất lượng -> LƯU VÀO HÀNG ĐỢI VÀ HIỆN MENU CHỌN
+        # 2. NẾU CÓ NHIỀU CHẤT LƯỢNG -> HIỆN MENU ĐỂ BẠN CHỌN
         PENDING_TASKS[message.chat.id] = {
             "stream_url": stream_url,
             "referer": active_referer,
@@ -170,19 +165,21 @@ async def cmd_save(client: Client, message: Message):
         await status.edit_text("\n".join(lines))
 
     except Exception as e:
-        await status.edit_text(f"❌ Lỗi quét server: `{str(e)}`")
+        await status.edit_text(f"❌ Lỗi kết nối luồng: `{str(e)}`")
 
 
 @app.on_message(ALLOWED_CHAT_FILTER & filters.command("get"))
 async def cmd_download_selected(client: Client, message: Message):
-    """Tải độ phân giải được chọn theo thứ tự menu"""
+    """
+    Cú pháp: /get <số>
+    """
     chat_id = message.chat.id
     if chat_id not in PENDING_TASKS:
         await message.reply_text("⚠️ Chưa có phiên quét nào. Hãy gửi lệnh `/save` trước.")
         return
 
     if len(message.command) < 2:
-        await message.reply_text("💡 **Cú pháp:** `/get <số>` (Ví dụ: `/get 1`)")
+        await message.reply_text("💡 Cú pháp: `/get <số>` (Ví dụ: `/get 1`)")
         return
 
     task = PENDING_TASKS[chat_id]
@@ -192,7 +189,7 @@ async def cmd_download_selected(client: Client, message: Message):
         choice_idx = int(selection) - 1
         formats = task.get("formats", [])
         if choice_idx < 0 or choice_idx >= len(formats):
-            await message.reply_text("❌ Số lựa chọn không hợp lệ!")
+            await message.reply_text("❌ Lựa chọn không hợp lệ!")
             return
         format_id = formats[choice_idx]["format_id"]
         selected_label = formats[choice_idx]["resolution"]
@@ -201,8 +198,6 @@ async def cmd_download_selected(client: Client, message: Message):
         return
 
     status = await message.reply_text(f"⏳ Đang kết nối tải bản **{selected_label}**...")
-    
-    # Thực hiện tải với tiến trình thời gian thực
     await execute_download_and_upload(
         client, status, task["stream_url"], task["referer"], format_id, selected_label
     )

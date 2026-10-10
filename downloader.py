@@ -4,10 +4,9 @@ import subprocess
 from urllib.parse import urlparse
 import yt_dlp
 
-MAX_SAFE_BYTES = 1950 * 1024 * 1024  # Ngưỡng an toàn 1.95 GB cho Telegram
+MAX_SAFE_BYTES = 1950 * 1024 * 1024  # 1.95 GB ngưỡng Telegram
 
 def make_progress_bar(percent: float, length: int = 10) -> str:
-    """Tạo thanh tiến trình trực quan [■■■□□□]"""
     filled = int(length * (percent / 100))
     bar = "■" * filled + "□" * (length - filled)
     return f"[{bar}] {percent:.1f}%"
@@ -19,12 +18,17 @@ def get_media_duration(file_path: str) -> float:
         file_path
     ]
     result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    return float(result.stdout)
+    try:
+        return float(result.stdout)
+    except Exception:
+        return 0.0
 
 def split_video_into_parts(file_path: str, output_dir: str = "downloads") -> list:
-    """Cắt file thành các phần < 1.95GB bằng stream copy cực nhanh"""
     file_size = os.path.getsize(file_path)
     total_duration = get_media_duration(file_path)
+    if total_duration <= 0:
+        return [file_path]
+
     num_parts = int(file_size // MAX_SAFE_BYTES) + 1
     segment_duration = total_duration / num_parts
 
@@ -48,14 +52,13 @@ def split_video_into_parts(file_path: str, output_dir: str = "downloads") -> lis
     return part_files
 
 def extract_available_resolutions(stream_url: str, referer_url: str):
-    """Quét các độ phân giải có trong luồng m3u8"""
     parsed_stream = urlparse(stream_url)
     cdn_origin = f"{parsed_stream.scheme}://{parsed_stream.netloc}"
 
     headers = {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
         'Accept': '*/*',
-        'Accept-Language': 'en-US,en;q=0.9,vi;q=0.8',
+        'Accept-Language': 'en-US,en;q=0.9',
         'Referer': referer_url if referer_url else f"{cdn_origin}/",
         'Origin': cdn_origin,
     }
@@ -64,7 +67,12 @@ def extract_available_resolutions(stream_url: str, referer_url: str):
         'quiet': True,
         'no_warnings': True,
         'http_headers': headers,
-        'impersonate': 'chrome',  # 💡 DÒNG NÀY ĐỂ VƯỢT CLOUDFLARE ANTI-BOT
+        'impersonate': 'chrome',
+        'extractor_args': {
+            'generic': {
+                'impersonate': ['chrome']
+            }
+        }
     }
 
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
@@ -102,7 +110,6 @@ def extract_available_resolutions(stream_url: str, referer_url: str):
         return info.get('title', 'Video'), resolutions
 
 def download_with_format_id(stream_url: str, referer_url: str, format_id: str, output_name: str, download_dir: str = "downloads", progress_callback=None):
-    """Tải luồng theo format chỉ định và báo tiến trình theo thời gian thực"""
     os.makedirs(download_dir, exist_ok=True)
     out_tmpl = os.path.join(download_dir, f"{output_name}.%(ext)s")
 
@@ -112,7 +119,7 @@ def download_with_format_id(stream_url: str, referer_url: str, format_id: str, o
     headers = {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
         'Accept': '*/*',
-        'Accept-Language': 'en-US,en;q=0.9,vi;q=0.8',
+        'Accept-Language': 'en-US,en;q=0.9',
         'Referer': referer_url if referer_url else f"{cdn_origin}/",
         'Origin': cdn_origin,
     }
@@ -122,11 +129,8 @@ def download_with_format_id(stream_url: str, referer_url: str, format_id: str, o
     def ytdl_hook(d):
         if not progress_callback:
             return
-        
         status = d.get('status')
         now = time.time()
-        
-        # Cập nhật mỗi 3.5s để chống Telegram FloodWait
         if now - last_update_time[0] < 3.5 and status != 'finished':
             return
         last_update_time[0] = now
@@ -134,34 +138,36 @@ def download_with_format_id(stream_url: str, referer_url: str, format_id: str, o
         if status == 'downloading':
             downloaded = d.get('downloaded_bytes', 0)
             total = d.get('total_bytes') or d.get('total_bytes_estimate') or 0
-            
             percent = (downloaded / total * 100) if total > 0 else 0.0
             speed = d.get('speed') or 0
             speed_mb = speed / (1024 * 1024) if speed else 0
-            
             down_mb = downloaded / (1024 * 1024)
-            total_mb = total / (1024 * 1024) if total > 0 else 0
-            
+            tot_mb = total / (1024 * 1024) if total > 0 else 0
+
             bar = make_progress_bar(percent)
             text = (
-                f"⬇️ **Đang tải video về máy chủ...**\n"
+                f"⬇️ **Đang tải video về server...**\n"
                 f"{bar}\n"
-                f"📊 Đã tải: `{down_mb:.1f} MB` / `{total_mb:.1f} MB`\n"
+                f"📊 Đã tải: `{down_mb:.1f} MB` / `{tot_mb:.1f} MB`\n"
                 f"⚡ Tốc độ: `{speed_mb:.2f} MB/s`"
             )
             progress_callback(text)
-
         elif status == 'finished':
             progress_callback("⚙️ Đang ghép nối file hoàn chỉnh (FFmpeg)...")
 
-    format_selector = f"{format_id}+bestaudio/best" if format_id else "best"
+    format_selector = f"{format_id}+bestaudio/best" if format_id else "bestvideo+bestaudio/best"
 
     ydl_opts = {
         'outtmpl': out_tmpl,
         'format': format_selector,
         'merge_output_format': 'mp4',
         'http_headers': headers,
-        'impersonate': 'chrome',  # 💡 DÒNG NÀY ĐỂ VƯỢT CLOUDFLARE ANTI-BOT
+        'impersonate': 'chrome',
+        'extractor_args': {
+            'generic': {
+                'impersonate': ['chrome']
+            }
+        },
         'concurrent_fragment_downloads': 6,
         'quiet': True,
         'no_warnings': True,
@@ -178,7 +184,7 @@ def download_with_format_id(stream_url: str, referer_url: str, format_id: str, o
         actual_size = os.path.getsize(merged_file)
         if actual_size > MAX_SAFE_BYTES:
             if progress_callback:
-                progress_callback("✂️ File vượt trần 2GB! Đang tự động chia nhỏ thành các phần...")
+                progress_callback("✂️ File vượt 2GB! Đang tự động chia nhỏ thành các phần...")
             split_files = split_video_into_parts(merged_file, download_dir)
             os.remove(merged_file)
             return split_files, title
