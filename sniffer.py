@@ -14,11 +14,12 @@ if not os.path.exists(CHROME_PATH):
     CHROME_PATH = r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"
 
 MEDIA_EXTENSIONS = ('.m3u8', '.mp4', '.mkv', '.webm')
-BLOCKED_RESOURCE_TYPES = {"image", "font"}
+BLOCKED_RESOURCE_TYPES = set()
 AD_DOMAINS = [
     "google-analytics", "doubleclick", "googletagservices", "googlesyndication",
     "clarity.ms", "adnxs", "popads", "propellerads", "adsterra", "exoclick",
-    "trafficjunky", "syndication", "histats", "hotjar"
+    "trafficjunky", "syndication", "histats", "hotjar", "growcdnssedge",
+    "stripchats", "myavlive", "marzaent", "greentrafsa", "topcams", "tsyndicate"
 ]
 
 
@@ -67,9 +68,11 @@ def parse_m3u8_info(content: str, duration: int = 0) -> tuple:
     if duration > 0:
         for h in sorted_heights:
             bw = height_bandwidth[h]
-            if bw > 0:
-                approx_bytes = int((bw / 8) * duration)
-                quality_sizes[f"{h}p"] = format_bytes(approx_bytes)
+            if bw <= 0:
+                std_bitrates = {2160: 12000, 1440: 6000, 1080: 2500, 720: 1200, 480: 600, 360: 350, 240: 200}
+                bw = std_bitrates.get(h, int(1200 * (h / 720) ** 1.5)) * 1000
+            approx_bytes = int((bw / 8) * duration)
+            quality_sizes[f"{h}p"] = format_bytes(approx_bytes)
 
     return qualities, quality_sizes
 
@@ -106,6 +109,10 @@ def calculate_quality_sizes(formats: list, duration: int = 0) -> dict:
         sz = f.get('filesize') or f.get('filesize_approx') or 0
         if not sz and (f.get('tbr') or f.get('vbr')) and duration > 0:
             rate = f.get('tbr') or f.get('vbr')
+            sz = int(rate * 1000 / 8 * duration)
+        elif not sz and duration > 0:
+            std_bitrates = {2160: 12000, 1440: 6000, 1080: 2500, 720: 1200, 480: 600, 360: 350, 240: 200}
+            rate = std_bitrates.get(h, int(1200 * (h / 720) ** 1.5))
             sz = int(rate * 1000 / 8 * duration)
 
         if sz > 0:
@@ -186,6 +193,9 @@ def extract_with_ytdlp(url: str):
         'ffmpeg_location': config.FFMPEG_PATH,
         'socket_timeout': 8,
     }
+    cookies_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cookies.txt")
+    if os.path.exists(cookies_path) and os.path.getsize(cookies_path) > 0:
+        ydl_opts['cookiefile'] = cookies_path
     try:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             info = ydl.extract_info(url, download=False)
@@ -278,8 +288,9 @@ async def sniff_video_streams(page_url: str, timeout_sec: int = 15) -> dict:
 
     async with async_playwright() as p:
         launch_kwargs = {
-            "headless": True,
+            "headless": False,
             "args": [
+                '--headless=new',
                 '--no-sandbox',
                 '--disable-setuid-sandbox',
                 '--disable-dev-shm-usage',
@@ -295,9 +306,10 @@ async def sniff_video_streams(page_url: str, timeout_sec: int = 15) -> dict:
             browser = await p.chromium.launch(executable_path=CHROME_PATH, **launch_kwargs)
 
         context = await browser.new_context(
-            user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+            user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
             viewport={"width": 1280, "height": 720}
         )
+        await context.add_init_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined});")
         page = await context.new_page()
 
         # Chặn các tài nguyên rác
@@ -338,7 +350,7 @@ async def sniff_video_streams(page_url: str, timeout_sec: int = 15) -> dict:
             is_m3u8 = '.m3u8' in path or 'mpegurl' in c_type
             is_mp4 = path.endswith('.mp4') or 'video/mp4' in c_type
 
-            if is_m3u8 or is_mp4:
+            if (is_m3u8 or is_mp4) and not any(ad in req_url.lower() for ad in AD_DOMAINS):
                 seen_urls.add(req_url)
                 req_headers = response.request.headers
                 cl_header = response.headers.get("content-length")
@@ -453,20 +465,22 @@ async def sniff_video_streams(page_url: str, timeout_sec: int = 15) -> dict:
     for s in captured_streams:
         s["cookie"] = cookie_str
         raw_b = s.pop("raw_body", "")
-        if detected_duration > 0 and raw_b and not s.get("quality_sizes"):
+        if detected_duration > 0 and raw_b:
             _, q_sizes = parse_m3u8_info(raw_b, detected_duration)
             if q_sizes:
-                s["quality_sizes"] = q_sizes
+                s.setdefault("quality_sizes", {}).update(q_sizes)
         s["duration"] = detected_duration
 
     def sort_priority(item):
         u = item["url"].lower()
         has_qualities = len(item.get("qualities") or []) > 0
-        if has_qualities or "master" in u or "playlist" in u:
+        if "surrit" in u or "playlist" in u:
             return 0
-        if "m3u8" in u:
+        if has_qualities or "master" in u:
             return 1
-        return 2
+        if "m3u8" in u:
+            return 2
+        return 3
 
     captured_streams.sort(key=sort_priority)
 

@@ -1,7 +1,9 @@
 import os
+import re
 import time
 import json
 import subprocess
+import urllib.request
 from urllib.parse import urlparse
 import yt_dlp
 import config
@@ -30,6 +32,20 @@ def format_time(seconds: float) -> str:
     if h > 0:
         return f"{h:02d}:{m:02d}:{s:02d}"
     return f"{m:02d}:{s:02d}"
+
+
+def format_duration(seconds: float) -> str:
+    """Format số giây thành chuỗi thời gian thân thiện (vd: 1m 25s, 45s, 1h 10m 05s)"""
+    if seconds is None or seconds < 0:
+        return "0s"
+    sec = int(round(seconds))
+    if sec < 60:
+        return f"{sec}s"
+    m, s = divmod(sec, 60)
+    h, m = divmod(m, 60)
+    if h > 0:
+        return f"{h}h {m:02d}m {s:02d}s"
+    return f"{m}m {s:02d}s"
 
 
 
@@ -107,6 +123,184 @@ def generate_thumbnail(video_path: str, output_thumb: str, duration: int = 0) ->
     except Exception:
         pass
     return None
+
+
+def download_remote_poster(thumbnail_url: str, output_thumb: str) -> str:
+    """
+    Tải poster chất lượng cao từ trang web/yt-dlp và chuẩn hóa thành ảnh JPEG max 320x320 làm thumbnail.
+    """
+    if not thumbnail_url or not thumbnail_url.startswith("http"):
+        return None
+    temp_img = f"{output_thumb}_raw.img"
+    try:
+        req = urllib.request.Request(
+            thumbnail_url,
+            headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+                "Referer": thumbnail_url
+            }
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp, open(temp_img, "wb") as f:
+            f.write(resp.read())
+
+        if os.path.exists(temp_img) and os.path.getsize(temp_img) > 0:
+            cmd = [
+                config.FFMPEG_PATH, "-y",
+                "-i", temp_img,
+                "-vf", "scale='min(320,iw)':'min(320,ih)':force_original_aspect_ratio=decrease",
+                "-q:v", "2",
+                output_thumb
+            ]
+            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+            if os.path.exists(output_thumb) and os.path.getsize(output_thumb) > 0:
+                return output_thumb
+    except Exception:
+        pass
+    finally:
+        if os.path.exists(temp_img):
+            try:
+                os.remove(temp_img)
+            except Exception:
+                pass
+    return None
+
+
+def clean_and_tag_title(raw_title: str, source_url: str = "", quality: str = None) -> tuple:
+    """
+    1. Làm sạch các từ rác quảng cáo trong tiêu đề
+    2. Trích xuất mã phim / keyword chính
+    3. Tạo danh sách các #hashtag chuẩn để tìm kiếm trong Telegram
+    Trả về (clean_title, hashtags_string)
+    """
+    if not raw_title:
+        raw_title = "Video"
+    title = raw_title.strip()
+
+    # 1. Trích xuất mã phim phổ biến (FC2-PPV-123456, SSIS-123, IPX-456, MIDE-789, v.v.)
+    code_match = re.search(r'\b([A-Za-z0-9]+-[A-Za-z0-9]+-\d+|[A-Za-z]{2,6}-\d{2,6}|FC2[-_]PPV[-_]\d+)\b', title, re.IGNORECASE)
+    code = code_match.group(1).upper().replace('_', '-') if code_match else ''
+
+    # 2. Xóa các từ ngữ quảng cáo / rác thường gặp
+    junk_patterns = [
+        r'\[.*?MOMO.*?\]', r'\[.*?Phép màu.*?\]', r'\[.*?Vietsub.*?\]', r'\[.*?Thuyết minh.*?\]',
+        r'\[.*?Bản đẹp.*?\]', r'\[.*?Full HD.*?\]', r'\[.*?HD.*?\]',
+        r'Bạn chỉ có thể xem tại đây!?', r'Đã bao gồm quà tặng phiên bản giới hạn!?', r'Đã bao gồm quà tặng!?',
+        r'Hết hàng là hết\.?', r'Không có kế hoạch bán lại\.?', r'~Chúng tôi sẽ không phản bội bạn!?',
+        r'Xem phim HD online\.?', r'3 video được phát hành cùng lúc!?',
+        r'\s*\|\s*MissAV', r'\s*\|\s*TikTok', r'\s*\|\s*YouTube', r'\s*-\s*YouTube'
+    ]
+    for pat in junk_patterns:
+        title = re.sub(pat, ' ', title, flags=re.IGNORECASE)
+
+    title = re.sub(r'[\r\n\t]+', ' ', title)
+    title = re.sub(r'\s{2,}', ' ', title).strip(' ~-!.,:;')
+
+    if code:
+        rest_title = re.sub(re.escape(code), '', title, flags=re.IGNORECASE).strip(' ~-!.,:;')
+        if rest_title:
+            if len(rest_title) > 60:
+                rest_title = rest_title[:57] + '...'
+            final_title = f"{code} - {rest_title}"
+        else:
+            final_title = code
+    else:
+        final_title = title[:80] if len(title) > 80 else title
+
+    # 3. Tạo Hashtags
+    tags = []
+    if code:
+        tags.append(f"#{code.replace('-', '_')}")
+        if 'FC2' in code:
+            tags.append('#FC2')
+
+    parsed = urlparse(source_url) if source_url else None
+    domain = parsed.netloc.lower() if parsed and parsed.netloc else ''
+    if 'missav' in domain:
+        tags.append('#MissAV')
+    elif 'tiktok' in domain:
+        tags.append('#TikTok')
+    elif 'youtube' in domain or 'youtu.be' in domain:
+        tags.append('#YouTube')
+    elif 'facebook' in domain or 'fb.watch' in domain:
+        tags.append('#Facebook')
+    elif 'twitter' in domain or 'x.com' in domain:
+        tags.append('#Twitter')
+    elif domain:
+        parts = domain.split('.')
+        main_dom = parts[-2].capitalize() if len(parts) >= 2 else domain.capitalize()
+        tags.append(f"#{main_dom}")
+
+    if quality:
+        tags.append(f"#p{quality.lower().replace('p', '')}")
+
+    hashtags_str = ' '.join(dict.fromkeys(tags))
+    return final_title, hashtags_str
+
+
+def trim_video(file_path: str, start_time: str, end_time: str) -> str:
+    """
+    Cắt đoạn video bằng FFmpeg stream copy (-c copy) cực nhanh không tốn CPU.
+    """
+    if not file_path or not os.path.exists(file_path):
+        return file_path
+    base_dir = os.path.dirname(file_path)
+    base_name = os.path.splitext(os.path.basename(file_path))[0]
+    out_trimmed = os.path.join(base_dir, f"{base_name}_trimmed.mp4")
+
+    cmd = [
+        config.FFMPEG_PATH, "-y",
+        "-ss", str(start_time),
+        "-to", str(end_time),
+        "-i", file_path,
+        "-c", "copy",
+        "-avoid_negative_ts", "make_zero",
+        "-movflags", "+faststart",
+        out_trimmed
+    ]
+    try:
+        res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+        if res.returncode == 0 and os.path.exists(out_trimmed) and os.path.getsize(out_trimmed) > 0:
+            try:
+                os.remove(file_path)
+            except Exception:
+                pass
+            return out_trimmed
+    except Exception:
+        pass
+    return file_path
+
+
+def convert_to_mp3(file_path: str) -> str:
+    """
+    Trích xuất hoặc chuyển đổi file media sang MP3 192k.
+    """
+    if not file_path or not os.path.exists(file_path):
+        return file_path
+    base_dir = os.path.dirname(file_path)
+    base_name = os.path.splitext(os.path.basename(file_path))[0]
+    out_mp3 = os.path.join(base_dir, f"{base_name}.mp3")
+
+    cmd = [
+        config.FFMPEG_PATH, "-y",
+        "-i", file_path,
+        "-vn",
+        "-acodec", "libmp3lame",
+        "-ab", "192k",
+        "-ar", "44100",
+        out_mp3
+    ]
+    try:
+        res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
+        if res.returncode == 0 and os.path.exists(out_mp3) and os.path.getsize(out_mp3) > 0:
+            try:
+                os.remove(file_path)
+            except Exception:
+                pass
+            return out_mp3
+    except Exception:
+        pass
+    return file_path
+
 
 
 def get_video_codec(file_path: str) -> str:
@@ -247,9 +441,13 @@ def split_video_into_parts(file_path: str, output_dir: str = config.DOWNLOAD_DIR
 def download_stream(stream_url: str, referer_url: str, origin_url: str = "", cookie_str: str = "",
                     output_name: str = "video", download_dir: str = config.DOWNLOAD_DIR,
                     progress_callback=None, is_cancelled=None, quality: str = None,
-                    cancel_cmd: str = "/stop"):
+                    cancel_cmd: str = "/stop",
+                    is_audio_only: bool = False,
+                    trim_start: str = None,
+                    trim_end: str = None):
     """
-    Thực hiện tải luồng video bằng yt-dlp với cấu hình tối ưu tốc độ và ffmpeg nội bộ.
+    Thực hiện tải luồng video bằng yt-dlp với cấu hình tăng tốc Aria2c, tự động nạp cookies,
+    cơ chế tự động resume khi đứt mạng, hỗ trợ tách MP3 và cắt đoạn video.
     """
     os.makedirs(download_dir, exist_ok=True)
     out_tmpl = os.path.join(download_dir, f"{output_name}.%(ext)s")
@@ -307,41 +505,69 @@ def download_stream(stream_url: str, referer_url: str, origin_url: str = "", coo
                 "⏳ Quá trình này có thể mất vài giây đến vài chục giây tùy kích thước."
             )
 
+    aria2_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bin", "aria2c.exe")
+    cookies_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cookies.txt")
 
-    # Cấu hình lựa chọn độ phân giải:
-    # Ưu tiên tuyệt đối H.264 (avc1) + AAC (mp4a) trong container MP4 để Telegram có thể Stream ngay lập tức
-    clean_q = quality.lower().replace("p", "").strip() if quality else None
-    if clean_q and clean_q != "best":
-        format_selector = (
-            f"bestvideo[height<={clean_q}][vcodec^=avc1]+bestaudio[acodec^=mp4a]/"
-            f"bestvideo[height<={clean_q}][ext=mp4]+bestaudio[ext=m4a]/"
-            f"bestvideo[height<={clean_q}]+bestaudio/"
-            f"best[height<={clean_q}]/best"
-        )
+    if is_audio_only:
+        format_selector = "bestaudio/best"
     else:
-        format_selector = (
-            "bestvideo[vcodec^=avc1]+bestaudio[acodec^=mp4a]/"
-            "bestvideo[ext=mp4]+bestaudio[ext=m4a]/"
-            "bestvideo+bestaudio/"
-            "best"
-        )
+        clean_q = quality.lower().replace("p", "").strip() if quality else None
+        if clean_q and clean_q != "best":
+            format_selector = (
+                f"bestvideo[height<={clean_q}][vcodec^=avc1]+bestaudio[acodec^=mp4a]/"
+                f"bestvideo[height<={clean_q}][ext=mp4]+bestaudio[ext=m4a]/"
+                f"bestvideo[height<={clean_q}]+bestaudio/"
+                f"best[height<={clean_q}]/best"
+            )
+        else:
+            format_selector = (
+                "bestvideo[vcodec^=avc1]+bestaudio[acodec^=mp4a]/"
+                "bestvideo[ext=mp4]+bestaudio[ext=m4a]/"
+                "bestvideo+bestaudio/"
+                "best"
+            )
 
     ydl_opts = {
         'outtmpl': out_tmpl,
         'format': format_selector,
-        'merge_output_format': 'mp4',
+        'merge_output_format': 'mp4' if not is_audio_only else None,
         'http_headers': headers,
         'ffmpeg_location': config.FFMPEG_PATH,
         'concurrent_fragment_downloads': 12,
         'buffersize': 1024 * 1024 * 16,
-        'retries': 5,
+        'retries': 10,
+        'fragment_retries': 15,
+        'skip_unavailable_fragments': True,
+        'continuedl': True,
+        'file_access_retries': 5,
         'quiet': True,
         'no_warnings': True,
         'postprocessor_args': {
             'merger': ['-movflags', '+faststart']
-        },
+        } if not is_audio_only else {},
         'progress_hooks': [ytdl_hook],
     }
+
+    # Nạp cookies từ kho Cookie Vault nếu tồn tại
+    if os.path.exists(cookies_path) and os.path.getsize(cookies_path) > 0:
+        ydl_opts['cookiefile'] = cookies_path
+
+    # Tăng tốc Aria2 phân đoạn (multi-connection) cho direct streams
+    is_m3u8 = ".m3u8" in stream_url.lower()
+    if os.path.exists(aria2_path) and not is_m3u8 and not is_audio_only:
+        ydl_opts['external_downloader'] = {'default': aria2_path}
+        ydl_opts['external_downloader_args'] = {
+            'default': [
+                '-x', '8',
+                '-s', '8',
+                '-j', '8',
+                '-k', '1M',
+                '--max-connection-per-server=8',
+                '--min-split-size=1M',
+                '--allow-overwrite=true',
+                '--auto-file-renaming=false'
+            ]
+        }
 
     try:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
@@ -380,11 +606,28 @@ def download_stream(stream_url: str, referer_url: str, origin_url: str = "", coo
     if is_cancelled and is_cancelled():
         raise DownloadCancelledException("Quá trình tải đã bị hủy.")
 
-    # Đảm bảo file đầu ra đạt chuẩn MP4 (H.264/AAC với faststart) để Telegram stream mượt mà
-    merged_file = ensure_streamable_mp4(merged_file, progress_callback)
+    if is_audio_only:
+        if progress_callback:
+            progress_callback("🎵 <b>Đang chuyển đổi sang định dạng MP3 192k (FFmpeg)...</b>")
+        merged_file = convert_to_mp3(merged_file)
+    else:
+        # Đảm bảo file đầu ra đạt chuẩn MP4 (H.264/AAC với faststart) để Telegram stream mượt mà
+        merged_file = ensure_streamable_mp4(merged_file, progress_callback)
 
     if is_cancelled and is_cancelled():
         raise DownloadCancelledException("Quá trình tải đã bị hủy.")
+
+    # Cắt phân đoạn nếu có yêu cầu
+    if trim_start and trim_end:
+        if progress_callback:
+            progress_callback(f"✂️ <b>Đang cắt phân đoạn {trim_start} -> {trim_end} (FFmpeg)...</b>")
+        merged_file = trim_video(merged_file, trim_start, trim_end)
+
+    if is_cancelled and is_cancelled():
+        raise DownloadCancelledException("Quá trình tải đã bị hủy.")
+
+    if is_audio_only:
+        return [merged_file], title
 
     actual_size = os.path.getsize(merged_file) if os.path.exists(merged_file) else 0
     if actual_size > config.MAX_SAFE_BYTES:

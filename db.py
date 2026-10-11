@@ -26,6 +26,12 @@ def init_db():
             downloaded_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
     """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS settings (
+            key TEXT PRIMARY KEY,
+            value TEXT
+        )
+    """)
     conn.commit()
     conn.close()
 
@@ -138,4 +144,33 @@ def get_download_stats(user_id: int = None) -> dict:
         "today_count": today_count,
         "today_bytes": today_bytes,
     }
+
+
+def get_setting(key: str, default: str = None) -> str:
+    conn = sqlite3.connect(DB_FILE)
+    cursor = conn.cursor()
+    cursor.execute("SELECT value FROM settings WHERE key = ?", (key,))
+    row = cursor.fetchone()
+    conn.close()
+    return row[0] if row else default
+
+
+def set_setting(key: str, value: str):
+    conn = sqlite3.connect(DB_FILE)
+    cursor = conn.cursor()
+    cursor.execute("""
+        INSERT INTO settings (key, value) VALUES (?, ?)
+        ON CONFLICT(key) DO UPDATE SET value=excluded.value
+    """, (key, str(value).strip()))
+    conn.commit()
+    conn.close()
+
+
+def get_upload_destination() -> str:
+    return get_setting("upload_dest", "me")
+
+
+def set_upload_destination(dest: str):
+    set_setting("upload_dest", dest)
+
 
