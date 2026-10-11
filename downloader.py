@@ -246,7 +246,8 @@ def split_video_into_parts(file_path: str, output_dir: str = config.DOWNLOAD_DIR
 
 def download_stream(stream_url: str, referer_url: str, origin_url: str = "", cookie_str: str = "",
                     output_name: str = "video", download_dir: str = config.DOWNLOAD_DIR,
-                    progress_callback=None, is_cancelled=None, quality: str = None):
+                    progress_callback=None, is_cancelled=None, quality: str = None,
+                    cancel_cmd: str = "/stop"):
     """
     Thực hiện tải luồng video bằng yt-dlp với cấu hình tối ưu tốc độ và ffmpeg nội bộ.
     """
@@ -296,7 +297,7 @@ def download_stream(stream_url: str, referer_url: str, origin_url: str = "", coo
                 f"<code>{bar}</code>\n"
                 f"📊 Đã tải: <code>{down_mb:.1f} MB</code> / <code>{tot_mb:.1f} MB</code>\n"
                 f"⚡ Tốc độ: <code>{speed_mb:.2f} MB/s</code> | ⏱ Còn lại: <code>{eta_str}</code>\n"
-                f"👉 Chạm <code>/stop</code> để copy lệnh hủy."
+                f"👉 Chạm <code>{cancel_cmd}</code> để copy lệnh hủy."
             )
 
             progress_callback(text)
@@ -376,8 +377,14 @@ def download_stream(stream_url: str, referer_url: str, origin_url: str = "", coo
                 merged_file = os.path.join(download_dir, f)
                 break
 
+    if is_cancelled and is_cancelled():
+        raise DownloadCancelledException("Quá trình tải đã bị hủy.")
+
     # Đảm bảo file đầu ra đạt chuẩn MP4 (H.264/AAC với faststart) để Telegram stream mượt mà
     merged_file = ensure_streamable_mp4(merged_file, progress_callback)
+
+    if is_cancelled and is_cancelled():
+        raise DownloadCancelledException("Quá trình tải đã bị hủy.")
 
     actual_size = os.path.getsize(merged_file) if os.path.exists(merged_file) else 0
     if actual_size > config.MAX_SAFE_BYTES:

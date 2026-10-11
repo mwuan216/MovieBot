@@ -7,6 +7,8 @@ import yt_dlp
 from playwright.async_api import async_playwright
 import config
 
+from downloader import format_bytes, format_time
+
 CHROME_PATH = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
 if not os.path.exists(CHROME_PATH):
     CHROME_PATH = r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"
@@ -20,27 +22,104 @@ AD_DOMAINS = [
 ]
 
 
+def parse_m3u8_info(content: str, duration: int = 0) -> tuple:
+    """
+    Bóc tách danh sách độ phân giải và ước tính dung lượng tương ứng từ M3U8.
+    Hỗ trợ cả RESOLUTION=1920x1080 và NAME="720p".
+    """
+    if not content:
+        return [], {}
+
+    height_bandwidth = {}
+    for line in content.splitlines():
+        if line.startswith("#EXT-X-STREAM-INF:"):
+            bw_match = re.search(r"BANDWIDTH=(\d+)", line)
+            bw = int(bw_match.group(1)) if bw_match else 0
+
+            res_match = re.search(r"RESOLUTION=\d+x(\d+)", line)
+            h = int(res_match.group(1)) if res_match else 0
+            if not h:
+                name_match = re.search(r'NAME="?(\d{3,4})p?"?', line, re.IGNORECASE)
+                h = int(name_match.group(1)) if name_match else 0
+
+            if h and h >= 240:
+                if h not in height_bandwidth or bw > height_bandwidth[h]:
+                    height_bandwidth[h] = bw
+
+    if not height_bandwidth:
+        res_matches = re.findall(r"RESOLUTION=\d+x(\d+)", content)
+        if res_matches:
+            for h in set(int(x) for x in res_matches):
+                if h >= 240:
+                    height_bandwidth[h] = 0
+        else:
+            name_matches = re.findall(r'NAME="?(\d{3,4})p?"?', content, re.IGNORECASE)
+            for h in set(int(x) for x in name_matches):
+                if h >= 240:
+                    height_bandwidth[h] = 0
+
+    if not height_bandwidth:
+        return [], {}
+
+    sorted_heights = sorted(height_bandwidth.keys(), reverse=True)
+    qualities = [f"{h}p" for h in sorted_heights]
+    quality_sizes = {}
+    if duration > 0:
+        for h in sorted_heights:
+            bw = height_bandwidth[h]
+            if bw > 0:
+                approx_bytes = int((bw / 8) * duration)
+                quality_sizes[f"{h}p"] = format_bytes(approx_bytes)
+
+    return qualities, quality_sizes
+
+
 def parse_m3u8_qualities(content: str) -> list:
+    """Tương thích ngược hàm parse_m3u8_qualities"""
+    qualities, _ = parse_m3u8_info(content)
+    return qualities
+
+
+def calculate_quality_sizes(formats: list, duration: int = 0) -> dict:
     """
-    Bóc tách các độ phân giải thực tế có trong file Master M3U8.
-    Nếu không phải master playlist hoặc chỉ có 1 luồng đơn, trả về [].
+    Tính toán dung lượng ước tính (chuỗi format_bytes) cho từng độ phân giải từ formats của yt-dlp.
+    Tự động gộp bitrate/dung lượng của audio stream tốt nhất đối với các video tách rời kênh tiếng.
     """
-    if not content or "#EXT-X-STREAM-INF" not in content:
-        return []
+    if not formats:
+        return {}
 
-    # 1. Tìm RESOLUTION=WIDTHxHEIGHT (ví dụ RESOLUTION=1920x1080)
-    res_matches = re.findall(r"RESOLUTION=\d+x(\d+)", content)
-    if res_matches:
-        heights = sorted(list(set(int(h) for h in res_matches)), reverse=True)
-        return [f"{h}p" for h in heights if h >= 240]
+    audio_size = 0
+    audio_formats = [f for f in formats if f.get('vcodec') == 'none' and f.get('acodec') not in ('none', None)]
+    if audio_formats:
+        best_audio = max(audio_formats, key=lambda f: f.get('abr') or f.get('tbr') or 0)
+        audio_size = best_audio.get('filesize') or best_audio.get('filesize_approx') or 0
+        if not audio_size and (best_audio.get('abr') or best_audio.get('tbr')) and duration > 0:
+            rate = best_audio.get('abr') or best_audio.get('tbr')
+            audio_size = int(rate * 1000 / 8 * duration)
 
-    # 2. Tìm NAME="720p" hoặc NAME="720"
-    name_matches = re.findall(r'NAME="?(\d{3,4})p?"?', content, re.IGNORECASE)
-    if name_matches:
-        heights = sorted(list(set(int(h) for h in name_matches)), reverse=True)
-        return [f"{h}p" for h in heights if h >= 240]
+    result = {}
+    for f in formats:
+        h = f.get('height')
+        if not h or not isinstance(h, int) or h < 240:
+            continue
+        q_label = f"{h}p"
+        sz = f.get('filesize') or f.get('filesize_approx') or 0
+        if not sz and (f.get('tbr') or f.get('vbr')) and duration > 0:
+            rate = f.get('tbr') or f.get('vbr')
+            sz = int(rate * 1000 / 8 * duration)
 
-    return []
+        if sz > 0:
+            if f.get('acodec') == 'none' and audio_size > 0:
+                sz += audio_size
+            if q_label not in result or sz > result[q_label]:
+                result[q_label] = sz
+
+    sorted_items = sorted(
+        result.items(),
+        key=lambda x: int(re.sub(r'\D', '', x[0]) or 0),
+        reverse=True
+    )
+    return {q: format_bytes(s) for q, s in sorted_items}
 
 
 def extract_direct_media(url: str):
@@ -53,29 +132,42 @@ def extract_direct_media(url: str):
             clean_name = os.path.splitext(filename)[0]
             is_m3u8 = ".m3u8" in path
             qualities = []
-            if is_m3u8:
-                try:
-                    req = urllib.request.Request(
-                        url,
-                        headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'}
-                    )
-                    with urllib.request.urlopen(req, timeout=3) as resp:
+            quality_sizes = {}
+            file_size = 0
+            duration = 0
+            try:
+                req = urllib.request.Request(
+                    url,
+                    headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'}
+                )
+                with urllib.request.urlopen(req, timeout=4) as resp:
+                    cl = resp.headers.get("Content-Length")
+                    if cl and cl.isdigit():
+                        file_size = int(cl)
+                    if is_m3u8:
                         raw = resp.read().decode('utf-8', errors='ignore')
-                        qualities = parse_m3u8_qualities(raw)
-                except Exception:
-                    pass
+                        extinfs = re.findall(r"#EXTINF:([\d.]+)", raw)
+                        if extinfs:
+                            duration = int(sum(float(x) for x in extinfs))
+                        qualities, quality_sizes = parse_m3u8_info(raw, duration)
+            except Exception:
+                pass
 
             return {
                 "title": clean_name or "Direct Stream",
                 "thumbnail": "",
-                "duration": 0,
+                "duration": duration,
+                "file_size": file_size,
                 "streams": [{
                     "url": url,
                     "type": "HLS (.m3u8)" if is_m3u8 else "MP4/Direct",
                     "referer": f"{parsed.scheme}://{parsed.netloc}/",
                     "origin": f"{parsed.scheme}://{parsed.netloc}",
                     "cookie": "",
-                    "qualities": qualities
+                    "qualities": qualities,
+                    "quality_sizes": quality_sizes,
+                    "file_size": file_size,
+                    "duration": duration
                 }]
             }
     return None
@@ -85,7 +177,7 @@ def extract_with_ytdlp(url: str):
     """
     Fast-path: Thử trích xuất bằng yt-dlp đối với các nền tảng phổ biến
     (YouTube, TikTok, Facebook, Twitter/X, Instagram, Bilibili, Douyin, Reddit,...)
-    Bóc tách luôn danh sách các độ phân giải có thực từ nguồn.
+    Bóc tách độ phân giải thực tế, thời lượng và ước tính dung lượng từng chất lượng.
     """
     ydl_opts = {
         'quiet': True,
@@ -110,14 +202,19 @@ def extract_with_ytdlp(url: str):
             parsed_input = urlparse(url)
             page_origin = f"{parsed_input.scheme}://{parsed_input.netloc}"
 
-            # Bóc tách độ phân giải thực tế từ formats của yt-dlp
+            # Bóc tách độ phân giải thực tế và dung lượng ước tính từng chất lượng
             formats = info.get("formats") or []
-            heights = set()
-            for f in formats:
-                h = f.get("height")
-                if h and isinstance(h, int) and h >= 240:
-                    heights.add(h)
-            valid_qualities = [f"{h}p" for h in sorted(heights, reverse=True)]
+            quality_sizes = calculate_quality_sizes(formats, duration)
+            valid_qualities = list(quality_sizes.keys())
+            if not valid_qualities:
+                heights = set()
+                for f in formats:
+                    h = f.get("height")
+                    if h and isinstance(h, int) and h >= 240:
+                        heights.add(h)
+                valid_qualities = [f"{h}p" for h in sorted(heights, reverse=True)]
+
+            top_filesize = info.get("filesize") or info.get("filesize_approx") or 0
 
             if extractor and extractor != "generic":
                 stream_url = info.get("webpage_url") or url
@@ -132,13 +229,17 @@ def extract_with_ytdlp(url: str):
                 "referer": url,
                 "origin": page_origin,
                 "cookie": "",
-                "qualities": valid_qualities
+                "qualities": valid_qualities,
+                "quality_sizes": quality_sizes,
+                "file_size": top_filesize,
+                "duration": duration
             }]
 
             return {
                 "title": title,
                 "thumbnail": thumbnail,
                 "duration": duration,
+                "file_size": top_filesize,
                 "streams": streams
             }
     except Exception:
@@ -218,8 +319,11 @@ async def sniff_video_streams(page_url: str, timeout_sec: int = 15) -> dict:
 
         await page.route("**/*", on_route)
 
+        detected_duration = 0
+
         # Lắng nghe response bắt luồng video và bóc tách độ phân giải
         async def on_response(response):
+            nonlocal detected_duration
             req_url = response.url
             if req_url in seen_urls:
                 return
@@ -237,21 +341,33 @@ async def sniff_video_streams(page_url: str, timeout_sec: int = 15) -> dict:
             if is_m3u8 or is_mp4:
                 seen_urls.add(req_url)
                 req_headers = response.request.headers
+                cl_header = response.headers.get("content-length")
+                file_size = int(cl_header) if cl_header and cl_header.isdigit() else 0
 
                 qualities = []
+                quality_sizes = {}
+                raw_body = ""
                 if is_m3u8:
                     try:
-                        body = await response.text()
-                        qualities = parse_m3u8_qualities(body)
+                        raw_body = await response.text()
+                        extinfs = re.findall(r"#EXTINF:([\d.]+)", raw_body)
+                        if extinfs:
+                            m_dur = int(sum(float(x) for x in extinfs))
+                            if m_dur > detected_duration:
+                                detected_duration = m_dur
+                        qualities, quality_sizes = parse_m3u8_info(raw_body, detected_duration)
                     except Exception:
-                        qualities = []
+                        qualities, quality_sizes = [], {}
 
                 captured_streams.append({
                     "url": req_url,
                     "type": "HLS (.m3u8)" if is_m3u8 else "MP4/Direct",
                     "referer": req_headers.get("referer", page_url),
                     "origin": req_headers.get("origin", page_origin),
-                    "qualities": qualities
+                    "qualities": qualities,
+                    "quality_sizes": quality_sizes,
+                    "file_size": file_size,
+                    "raw_body": raw_body
                 })
                 stream_detected_event.set()
 
@@ -295,6 +411,28 @@ async def sniff_video_streams(page_url: str, timeout_sec: int = 15) -> dict:
                 except Exception:
                     pass
 
+            # Lấy thời lượng video từ DOM nếu có
+            try:
+                dom_dur = await page.evaluate("""() => {
+                    let maxD = 0;
+                    const vids = document.querySelectorAll('video');
+                    for (const v of vids) {
+                        if (v.duration && !isNaN(v.duration) && v.duration > maxD) {
+                            maxD = v.duration;
+                        }
+                    }
+                    if (!maxD) {
+                        const m = document.querySelector('meta[property="og:video:duration"]') ||
+                                  document.querySelector('meta[name="duration"]');
+                        if (m && m.content) maxD = parseFloat(m.content) || 0;
+                    }
+                    return Math.round(maxD);
+                }""")
+                if dom_dur and dom_dur > detected_duration:
+                    detected_duration = int(dom_dur)
+            except Exception:
+                pass
+
             # Chờ bắt luồng
             try:
                 await asyncio.wait_for(stream_detected_event.wait(), timeout=6.0)
@@ -314,6 +452,12 @@ async def sniff_video_streams(page_url: str, timeout_sec: int = 15) -> dict:
 
     for s in captured_streams:
         s["cookie"] = cookie_str
+        raw_b = s.pop("raw_body", "")
+        if detected_duration > 0 and raw_b and not s.get("quality_sizes"):
+            _, q_sizes = parse_m3u8_info(raw_b, detected_duration)
+            if q_sizes:
+                s["quality_sizes"] = q_sizes
+        s["duration"] = detected_duration
 
     def sort_priority(item):
         u = item["url"].lower()
@@ -333,6 +477,6 @@ async def sniff_video_streams(page_url: str, timeout_sec: int = 15) -> dict:
     return {
         "title": page_title or f"Video_{parsed_input.netloc}",
         "thumbnail": thumbnail_url,
-        "duration": 0,
+        "duration": detected_duration,
         "streams": captured_streams
     }

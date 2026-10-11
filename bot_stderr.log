@@ -1,3 +1,59 @@
-ERROR: [generic] Got HTTP Error 403 caused by Cloudflare anti-bot challenge; try again with  --extractor-args "generic:impersonate"
+ERROR: Unsupported URL: https://javhdz.la/cap-dzu-nay-phai-toi-toi-bu-khong-nha-3599.html
+no such column: id
+Traceback (most recent call last):
+  File "C:\Users\Administrator\Downloads\tele_movie\venv\Lib\site-packages\pyrogram\dispatcher.py", line 240, in handler_worker
+    await handler.callback(self.client, *args)
+  File "C:\Users\Administrator\Downloads\tele_movie\main.py", line 471, in cmd_source
+    sources = db.list_sources(user_id)
+              ^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\Administrator\Downloads\tele_movie\db.py", line 47, in list_sources
+    cursor.execute("""
+sqlite3.OperationalError: no such column: id
 Deprecated Feature: Passing cookies as a header is a potential security risk; they will be scoped to the domain of the downloaded urls. Please consider loading cookies from a file or browser instead.
 ERROR: [generic] Got HTTP Error 403 caused by Cloudflare anti-bot challenge; try again with  --extractor-args "generic:impersonate"
+no such column: id
+Traceback (most recent call last):
+  File "C:\Users\Administrator\Downloads\tele_movie\venv\Lib\site-packages\pyrogram\dispatcher.py", line 240, in handler_worker
+    await handler.callback(self.client, *args)
+  File "C:\Users\Administrator\Downloads\tele_movie\main.py", line 471, in cmd_source
+    sources = db.list_sources(user_id)
+              ^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\Administrator\Downloads\tele_movie\db.py", line 47, in list_sources
+    cursor.execute("""
+sqlite3.OperationalError: no such column: id
+[my_movie_vault] Waiting for 3 seconds before continuing (required by "upload.SaveBigFilePart")
+[my_movie_vault] Waiting for 3 seconds before continuing (required by "upload.SaveBigFilePart")
+[my_movie_vault] Waiting for 3 seconds before continuing (required by "upload.SaveBigFilePart")
+[my_movie_vault] Waiting for 3 seconds before continuing (required by "upload.SaveBigFilePart")
+[my_movie_vault] Waiting for 3 seconds before continuing (required by "upload.SaveBigFilePart")
+[my_movie_vault] Waiting for 3 seconds before continuing (required by "upload.SaveBigFilePart")
+[my_movie_vault] Waiting for 3 seconds before continuing (required by "upload.SaveBigFilePart")
+[my_movie_vault] Waiting for 3 seconds before continuing (required by "upload.SaveBigFilePart")
+[my_movie_vault] Waiting for 3 seconds before continuing (required by "upload.SaveBigFilePart")
+[my_movie_vault] Waiting for 3 seconds before continuing (required by "upload.SaveBigFilePart")
+[my_movie_vault] Waiting for 3 seconds before continuing (required by "upload.SaveBigFilePart")
+[my_movie_vault] Waiting for 3 seconds before continuing (required by "upload.SaveBigFilePart")
+[my_movie_vault] Waiting for 4 seconds before continuing (required by "upload.SaveBigFilePart")
+[my_movie_vault] Waiting for 4 seconds before continuing (required by "upload.SaveBigFilePart")
+[my_movie_vault] Waiting for 4 seconds before continuing (required by "upload.SaveBigFilePart")
+[my_movie_vault] Waiting for 4 seconds before continuing (required by "upload.SaveBigFilePart")
+[my_movie_vault] Waiting for 3 seconds before continuing (required by "upload.SaveBigFilePart")
+[my_movie_vault] Waiting for 3 seconds before continuing (required by "upload.SaveBigFilePart")
+[my_movie_vault] Waiting for 3 seconds before continuing (required by "upload.SaveBigFilePart")
+[my_movie_vault] Waiting for 3 seconds before continuing (required by "upload.SaveBigFilePart")
+[my_movie_vault] Waiting for 5 seconds before continuing (required by "upload.SaveBigFilePart")
+[my_movie_vault] Waiting for 4 seconds before continuing (required by "upload.SaveBigFilePart")
+[my_movie_vault] Waiting for 4 seconds before continuing (required by "upload.SaveBigFilePart")
+[my_movie_vault] Waiting for 4 seconds before continuing (required by "upload.SaveBigFilePart")
+[my_movie_vault] Waiting for 3 seconds before continuing (required by "upload.SaveBigFilePart")
+[my_movie_vault] Waiting for 3 seconds before continuing (required by "upload.SaveBigFilePart")
+[my_movie_vault] Waiting for 3 seconds before continuing (required by "upload.SaveBigFilePart")
+[my_movie_vault] Waiting for 3 seconds before continuing (required by "upload.SaveBigFilePart")
+[my_movie_vault] Waiting for 3 seconds before continuing (required by "upload.SaveBigFilePart")
+[my_movie_vault] Waiting for 3 seconds before continuing (required by "upload.SaveBigFilePart")
+[my_movie_vault] Waiting for 3 seconds before continuing (required by "upload.SaveBigFilePart")
+[my_movie_vault] Waiting for 3 seconds before continuing (required by "upload.SaveBigFilePart")
+[my_movie_vault] Waiting for 3 seconds before continuing (required by "upload.SaveBigFilePart")
+[my_movie_vault] Waiting for 3 seconds before continuing (required by "upload.SaveBigFilePart")
+[my_movie_vault] Waiting for 3 seconds before continuing (required by "upload.SaveBigFilePart")
+[my_movie_vault] Waiting for 3 seconds before continuing (required by "upload.SaveBigFilePart")

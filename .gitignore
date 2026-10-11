@@ -3,7 +3,7 @@ __pycache__/
 jobs/
 downloads/
 output/
-log/
+*.log
 *.bak
 *.*.bak
 *.session
