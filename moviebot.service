@@ -1,0 +1,16 @@
+[Unit]
+Description=MovieBot Telegram Downloader Service
+After=network.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/root/tele_movie
+ExecStart=/root/tele_movie/venv/bin/python main.py
+Restart=always
+RestartSec=5
+StandardOutput=append:/root/tele_movie/bot_stdout.log
+StandardError=append:/root/tele_movie/bot_stderr.log
+
+[Install]
+WantedBy=multi-user.target
