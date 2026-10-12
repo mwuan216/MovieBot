@@ -57,7 +57,48 @@ sudo systemctl daemon-reload && sudo systemctl enable --now moviebot
 
 ---
 
+---
+
+## 🤖 DÙNG AI (ANTIGRAVITY) ĐỂ SỬA & UPDATE CODE TRỰC TIẾP TRÊN VPS
+
+MovieBot được tích hợp sẵn cầu nối với **Google Antigravity Agentic AI**, cho phép bạn ra lệnh cho AI tự động sửa lỗi, thêm tính năng mới và tự khởi động lại bot ngay trên VPS (cả Windows lẫn Ubuntu).
+
+### 🛠️ 1. Cài đặt Antigravity CLI trên Ubuntu VPS
+Nếu bạn đang dùng Ubuntu / Linux VPS và muốn AI có thể code trực tiếp:
+```bash
+# Cài đặt Antigravity CLI trên Linux
+curl -fsSL https://antigravity.google/install.sh | bash
+
+# Đăng nhập tài khoản Google Antigravity
+agy auth login
+```
+
+### 💬 2. Ra lệnh cho AI trực tiếp từ Telegram (`/anti`)
+Bạn không cần phải mở Terminal SSH hay sửa code thủ công, chỉ cần gõ lệnh trong nhóm Telegram:
+
+* **Thêm tính năng mới:**
+  ```text
+  /anti Thêm lệnh /ping để kiểm tra độ trễ mạng của VPS
+  ```
+* **Sửa lỗi / Tinh chỉnh:**
+  ```text
+  /anti Đọc file bot_runtime.log và sửa lỗi tải mp3 vừa xảy ra
+  ```
+* **Tối ưu tốc độ:**
+  ```text
+  /anti Tăng giới hạn tải đồng thời từ 2 luồng lên 3 luồng
+  ```
+
+**Quy trình AI tự động thực hiện:**
+1. AI nhận lệnh và đọc toàn bộ codebase trên VPS.
+2. AI viết code, sửa file và lưu lại.
+3. Bot tự động biên dịch kiểm tra lỗi cú pháp (`py_compile`). Nếu an toàn, dịch vụ (`moviebot.service` hoặc `MovieBot`) sẽ **tự động khởi động lại trong 3 giây** để áp dụng tính năng mới!
+
+---
+
 ## 🔒 LƯU Ý BẢO MẬT
 * **File `*.session`**: Không chia sẻ ra ngoài vì chứa phiên đăng nhập tài khoản Telegram.
 * **File `cookies.txt`**: Gửi file trực tiếp vào bot nếu tải ở web yêu cầu đăng nhập.
+* **File `bot_runtime.log`**: Lưu 500 dòng log gần nhất để AI dễ dàng kiểm tra khi có lỗi.
+
 
