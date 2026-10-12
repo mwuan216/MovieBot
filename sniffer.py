@@ -4,6 +4,8 @@ import json
 import asyncio
 from urllib.parse import urlparse
 import html
+import subprocess
+import shutil
 import urllib.request
 import yt_dlp
 from playwright.async_api import async_playwright
@@ -15,6 +17,34 @@ except ImportError:
     cffi_requests = None
 
 from downloader import format_bytes, format_time
+
+
+def probe_stream_duration(url: str, referer: str = None) -> int:
+    """Sử dụng ffprobe để lấy chính xác thời lượng của luồng video/audio từ xa (giây)"""
+    if not url or not config.FFPROBE_PATH or not os.path.exists(config.FFPROBE_PATH):
+        return 0
+    cmd = [
+        config.FFPROBE_PATH,
+        "-v", "error",
+        "-select_streams", "v:0",
+        "-show_entries", "format=duration:stream=duration",
+        "-of", "default=noprint_wrappers=1:nokey=1",
+    ]
+    if referer:
+        cmd.extend(["-headers", f"Referer: {referer}\r\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64)\r\n"])
+    cmd.append(url)
+
+    try:
+        res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=5)
+        for line in res.stdout.strip().splitlines():
+            val = line.strip()
+            if val and val != "N/A":
+                dur = float(val)
+                if dur > 0:
+                    return int(dur)
+    except Exception:
+        pass
+    return 0
 
 # Cross-platform Chrome / Chromium binary detection (Windows & Ubuntu/Linux)
 CHROME_PATH = None
@@ -47,6 +77,15 @@ AD_DOMAINS = [
     "trafficjunky", "syndication", "histats", "hotjar", "growcdnssedge",
     "stripchats", "myavlive", "marzaent", "greentrafsa", "topcams", "tsyndicate"
 ]
+
+_PLAYWRIGHT_SEMAPHORE = None
+
+
+def get_playwright_semaphore():
+    global _PLAYWRIGHT_SEMAPHORE
+    if _PLAYWRIGHT_SEMAPHORE is None:
+        _PLAYWRIGHT_SEMAPHORE = asyncio.Semaphore(1)
+    return _PLAYWRIGHT_SEMAPHORE
 
 
 def parse_m3u8_info(content: str, duration: int = 0) -> tuple:
@@ -687,6 +726,11 @@ def extract_movie_loader_site(page_url: str) -> dict:
     if not captured_streams:
         return None
 
+    # Đồng bộ thời lượng lớn nhất vào tất cả các luồng
+    for s in captured_streams:
+        if overall_duration > 0 and (not s.get("duration") or s.get("duration") < overall_duration):
+            s["duration"] = overall_duration
+
     return {
         "title": page_title or f"Video_{parsed_input.netloc}",
         "thumbnail": thumbnail_url,
@@ -821,7 +865,8 @@ async def sniff_video_streams(page_url: str, timeout_sec: int = 15) -> dict:
 
     stream_detected_event = asyncio.Event()
 
-    async with async_playwright() as p:
+    pw_sem = get_playwright_semaphore()
+    async with pw_sem, async_playwright() as p:
         launch_kwargs = {
             "headless": False,
             "args": [
@@ -1031,14 +1076,45 @@ async def sniff_video_streams(page_url: str, timeout_sec: int = 15) -> dict:
             except Exception:
                 pass
 
+    # Lọc luồng rác / quảng cáo và chuẩn hóa thời lượng
+    # 1. Thử probe thời lượng nếu chưa phát hiện hoặc phát hiện quá ngắn (< 60s)
+    if captured_streams and detected_duration < 60:
+        top_u = captured_streams[0]["url"]
+        top_ref = captured_streams[0].get("referer") or page_url
+        probe_dur = await loop.run_in_executor(None, probe_stream_duration, top_u, top_ref)
+        if probe_dur > detected_duration:
+            detected_duration = probe_dur
+
+    valid_streams = []
     for s in captured_streams:
         s["cookie"] = cookie_str
         raw_b = s.pop("raw_body", "")
-        if detected_duration > 0 and raw_b:
-            _, q_sizes = parse_m3u8_info(raw_b, detected_duration)
-            if q_sizes:
-                s.setdefault("quality_sizes", {}).update(q_sizes)
-        s["duration"] = detected_duration
+
+        # Kiểm tra thời lượng riêng của luồng
+        s_dur = s.get("duration") or 0
+        if s_dur > detected_duration:
+            detected_duration = s_dur
+
+        # Lọc rác: Nếu file direct hoặc video có Content-Length dưới 10MB (10 * 1024 * 1024) -> thường là clip quảng cáo
+        f_sz = s.get("file_size") or 0
+        is_audio = s.get("is_audio", False)
+        # Chỉ áp dụng lọc dưới 10MB cho file video direct có size xác định (không loại trừ m3u8 có size 0 hoặc audio)
+        if f_sz > 0 and f_sz < (10 * 1024 * 1024) and not is_audio and ".m3u8" not in s["url"].lower():
+            continue
+
+        valid_streams.append(s)
+
+    # Nếu sau khi lọc còn luồng thì cập nhật, nếu không giữ lại tránh rỗng
+    final_streams = valid_streams if valid_streams else captured_streams
+
+    # Đồng bộ thời lượng lớn nhất vào tất cả các luồng hợp lệ
+    for s in final_streams:
+        if detected_duration > 0:
+            s["duration"] = detected_duration
+            if "raw_body" in s and s["raw_body"]:
+                _, q_sizes = parse_m3u8_info(s["raw_body"], detected_duration)
+                if q_sizes:
+                    s.setdefault("quality_sizes", {}).update(q_sizes)
 
     def sort_priority(item):
         u = item["url"].lower()
@@ -1051,7 +1127,7 @@ async def sniff_video_streams(page_url: str, timeout_sec: int = 15) -> dict:
             return 2
         return 3
 
-    captured_streams.sort(key=sort_priority)
+    final_streams.sort(key=sort_priority)
 
     if page_title:
         page_title = re.sub(r'[\r\n\t]+', ' ', page_title).strip()
@@ -1061,5 +1137,5 @@ async def sniff_video_streams(page_url: str, timeout_sec: int = 15) -> dict:
         "title": page_title or f"Video_{parsed_input.netloc}",
         "thumbnail": thumbnail_url,
         "duration": detected_duration,
-        "streams": captured_streams
+        "streams": final_streams
     }

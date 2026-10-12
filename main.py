@@ -225,11 +225,13 @@ def get_job_cancel_markup(job_id: int) -> InlineKeyboardMarkup:
 
 def build_reply_keyboard() -> ReplyKeyboardMarkup:
     """Bàn phím Reply Keyboard bổ trợ ở đáy màn hình"""
+    mode = db.get_download_mode()
+    mode_btn_text = "🎬 Mode: Phim" if mode == "movie" else "🎵 Mode: MP3"
     return ReplyKeyboardMarkup([
-        [KeyboardButton("📊 Trạng thái"), KeyboardButton("📋 Hàng đợi")],
-        [KeyboardButton("🛑 Hủy tất cả"), KeyboardButton("🧹 Dọn rác")],
-        [KeyboardButton("🎯 Nơi lưu"), KeyboardButton("🍪 Cookies")],
-        [KeyboardButton("⚙️ Nguồn Referer"), KeyboardButton("❓ Trợ giúp")]
+        [KeyboardButton(mode_btn_text), KeyboardButton("📊 Trạng thái")],
+        [KeyboardButton("📋 Hàng đợi"), KeyboardButton("🛑 Hủy tất cả")],
+        [KeyboardButton("🎯 Nơi lưu"), KeyboardButton("🧹 Dọn rác")],
+        [KeyboardButton("🍪 Cookies"), KeyboardButton("❓ Trợ giúp")]
     ], resize_keyboard=True)
 
 
@@ -411,7 +413,8 @@ async def cb_download_stream(client: Client, query: CallbackQuery):
 
     await query.answer("⏳ Đã thêm vào hàng đợi!", show_alert=False)
     selected = streams[idx]
-    is_audio_only = (quality_str and quality_str.lower() == "mp3")
+    current_mode = db.get_download_mode()
+    is_audio_only = (current_mode == "mp3") or (quality_str and quality_str.lower() == "mp3")
     quality = None
     if not is_audio_only and quality_str and quality_str.lower() != "best":
         quality = quality_str.lower().replace("p", "").strip()
@@ -435,23 +438,76 @@ async def cb_cut_menu(client: Client, query: CallbackQuery):
         return
 
     selected = streams[idx]
-    duration = selected.get("duration") or task.get("duration") or 0
+    qualities = selected.get("qualities") or []
     title = task.get("title", "Video")
 
+    # Nếu luồng có nhiều chất lượng (720p, 480p,...), cho người dùng chọn chất lượng trước
+    if qualities and len(qualities) > 1:
+        lines = [
+            f"✂️ <b>CHỌN CHẤT LƯỢNG CẦN CẮT — LUỒNG [{idx + 1}]</b>",
+            f"🎬 <b>{html.escape(title[:55])}</b>\n",
+            "👇 Chọn chất lượng bạn muốn cắt đoạn tải về:"
+        ]
+        q_buttons = []
+        row = [InlineKeyboardButton("🌟 Gốc", callback_data=f"cut_q_{idx + 1}_best")]
+        for q in qualities:
+            row.append(InlineKeyboardButton(f"{q}", callback_data=f"cut_q_{idx + 1}_{q}"))
+            if len(row) >= 4:
+                q_buttons.append(row)
+                row = []
+        if row:
+            q_buttons.append(row)
+        q_buttons.append([InlineKeyboardButton("🔙 Quay lại", callback_data="cut_back")])
+        await query.answer()
+        try:
+            await query.message.edit_text("\n".join(lines), reply_markup=InlineKeyboardMarkup(q_buttons))
+        except Exception:
+            pass
+        return
+
+    # Nếu chỉ có 1 chất lượng hoặc direct, chuyển thẳng sang chọn thời gian
+    await show_cut_time_menu(query, task, idx, quality=None)
+
+
+@bot.on_callback_query(filters.regex(r"^cut_q_(\d+)_(\w+)$"))
+async def cb_cut_quality_select(client: Client, query: CallbackQuery):
+    idx = int(query.matches[0].group(1)) - 1
+    quality = query.matches[0].group(2)
+    quality_val = None if quality == "best" else quality
+
+    task = SNIFFED_TASKS_BY_MSG.get(query.message.id) or SNIFFED_TASKS.get(query.message.chat.id)
+    if not task:
+        await query.answer("⚠️ Phiên quét đã hết hạn. Hãy gửi lại link video.", show_alert=True)
+        return
+
+    await show_cut_time_menu(query, task, idx, quality=quality_val)
+
+
+async def show_cut_time_menu(query: CallbackQuery, task: dict, idx: int, quality: str = None):
+    """Hiển thị menu chọn thời gian cắt với các mốc gợi ý và tự nhập"""
+    streams = task.get("streams", [])
+    if idx < 0 or idx >= len(streams):
+        await query.answer("❌ Luồng không hợp lệ.", show_alert=True)
+        return
+
+    selected = streams[idx]
+    duration = selected.get("duration") or task.get("duration") or 0
+    title = task.get("title", "Video")
     presets = generate_cut_presets(duration)
 
+    q_badge = f" ({quality}p)" if quality else ""
     lines = [
-        f"✂️ <b>CHỌN ĐOẠN MUỐN TẢI — LUỒNG [{idx + 1}]</b>",
+        f"✂️ <b>CHỌN THỜI GIAN CẮT{q_badge} — LUỒNG [{idx + 1}]</b>",
         f"🎬 <b>{html.escape(title[:55])}</b>",
         f"⏱ <b>Thời lượng gốc:</b> <code>{format_time(duration) if duration > 0 else 'Không rõ'}</code>\n",
-        "💡 <b>Lợi ích:</b> Tải trực tiếp phân đoạn từ máy chủ, <b>tránh download cả video dài nhiều tiếng</b>, tiết kiệm tối đa thời gian & dung lượng!\n",
-        "👇 <b>Bấm chọn nhanh một phân đoạn bên dưới để tải:</b>"
+        "👇 <b>Bấm chọn nhanh một phân đoạn hoặc tự nhập thời gian:</b>"
     ]
 
     buttons = []
     preset_rows = []
+    q_suffix = f"_{quality}" if quality else ""
     for s_sec, e_sec, label in presets:
-        cb_data = f"cut_d_{idx + 1}_{int(s_sec)}_{int(e_sec)}"
+        cb_data = f"cut_d_{idx + 1}_{int(s_sec)}_{int(e_sec)}{q_suffix}"
         btn = InlineKeyboardButton(f"⏱ {label}", callback_data=cb_data)
         if len(preset_rows) == 0 or len(preset_rows[-1]) == 2:
             preset_rows.append([btn])
@@ -479,6 +535,8 @@ async def cb_cut_download(client: Client, query: CallbackQuery):
     s_sec = float(query.matches[0].group(2))
     e_sec = float(query.matches[0].group(3))
     quality = query.matches[0].group(4)
+    if quality == "None":
+        quality = None
 
     task = SNIFFED_TASKS_BY_MSG.get(query.message.id) or SNIFFED_TASKS.get(query.message.chat.id)
     if not task:
@@ -521,7 +579,7 @@ async def cb_cut_custom_guide(client: Client, query: CallbackQuery):
         f"• Soạn: <code>10:00 25:00</code> hoặc <code>00:10:00 00:25:00</code>\n\n"
         f"3️⃣ <b>Dùng lệnh /get:</b>\n"
         f"• <code>/get {idx} 720p 00:10:00 00:25:00</code>\n\n"
-        f"<i>Bot sẽ chỉ tải đúng đoạn này từ xa, tránh download cả video nhiều tiếng!</i>"
+        f"<i>Bot sẽ chỉ tải đúng đoạn bạn chọn từ xa, tránh download cả video nhiều tiếng!</i>"
     )
 
     markup = InlineKeyboardMarkup([
@@ -539,9 +597,8 @@ async def cb_cut_custom_guide(client: Client, query: CallbackQuery):
 async def cb_cut_back(client: Client, query: CallbackQuery):
     task = SNIFFED_TASKS_BY_MSG.get(query.message.id) or SNIFFED_TASKS.get(query.message.chat.id)
     if not task:
-        await query.answer("⚠️ Phiên quét đã hết hạn. Hãy gửi lại link video.", show_alert=True)
+        await query.answer("⚠️ Phiên quét đã hết hạn.", show_alert=True)
         return
-
     text, markup = build_sniff_text_and_markup(task)
     await query.answer()
     try:
@@ -695,6 +752,7 @@ async def cmd_help(client: Client, message: Message):
         "7️⃣ <b>Kho Cookie Vault:</b> Gửi file <code>cookies.txt</code> hoặc lệnh <code>/set_cookie</code> để vượt rào.\n"
         "──────────────────────\n"
         "🛠 <b>Lệnh nhanh:</b>\n"
+        "🎬 <code>/mode [movie|mp3]</code> — Chuyển chế độ Tải Phim hoặc Tải Nhạc MP3\n"
         "✂️ <code>/cut [start] [end]</code> — Chọn đoạn tải (tránh tải cả video dài)\n"
         "📋 <code>/queue</code> — Xem tiến trình và hàng đợi\n"
         "🎯 <code>/dest [id|me]</code> — Cài đặt nơi lưu video\n"
@@ -751,13 +809,13 @@ async def cmd_dest(client: Client, message: Message):
     topics = db.get_topic_destinations()
     
     topic_info = ""
-    if topics.get("group_id"):
+    m_gid = topics.get("movie_group_id") or topics.get("group_id")
+    if topics.get("group_id") or topics.get("movie_group_id"):
         topic_info = (
-            f"☁️ <b>SUPERGROUP TOPICS CLOUD:</b>\n"
-            f"• <b>Nhóm Vault ID:</b> <code>{topics.get('group_id')}</code>\n"
-            f"• 🎬 <b>Topic Movie ID:</b> <code>{topics.get('topic_movie') or 'Chưa đặt'}</code>\n"
-            f"• 🎵 <b>Topic MP3 ID:</b> <code>{topics.get('topic_mp3') or 'Chưa đặt'}</code>\n"
-            f"• 🖼 <b>Topic Photo ID:</b> <code>{topics.get('topic_photo') or 'Chưa đặt'}</code>\n"
+            f"☁️ <b>CẤU HÌNH TOPIC LƯU TRỮ:</b>\n"
+            f"• 🎬 <b>Topic Movie:</b> Nhóm <code>{m_gid}</code> | Topic <code>#{topics.get('topic_movie') or 'Chưa đặt'}</code>\n"
+            f"• 🎵 <b>Topic MP3:</b> Nhóm <code>{topics.get('group_id')}</code> | Topic <code>#{topics.get('topic_mp3') or 'Chưa đặt'}</code>\n"
+            f"• 🖼 <b>Topic Photo:</b> Nhóm <code>{topics.get('group_id')}</code> | Topic <code>#{topics.get('topic_photo') or 'Chưa đặt'}</code>\n"
             f"──────────────────────\n"
         )
 
@@ -776,6 +834,47 @@ async def cmd_dest(client: Client, message: Message):
         f"<i>(Lưu ý: Userbot của bạn phải là thành viên/admin của nhóm để có quyền gửi file)</i>",
         reply_markup=build_reply_keyboard()
     )
+
+
+@bot.on_message(ALLOWED_GROUP_FILTER & (filters.command(["mode", "switch_mode"]) | filters.regex(r"^🎬 Mode: Phim$") | filters.regex(r"^🎵 Mode: MP3$")))
+async def cmd_switch_mode(client: Client, message: Message):
+    """Chuyển đổi giữa 2 chế độ: Tải Phim (Movie) và Tải Âm thanh (MP3)"""
+    cur_mode = db.get_download_mode()
+    parts = message.text.strip().split() if message.text else []
+
+    if len(parts) >= 2 and not message.text.startswith(("🎬", "🎵")):
+        target = parts[1].lower()
+        if target in ["movie", "phim", "video", "vid"]:
+            db.set_download_mode("movie")
+            new_mode = "movie"
+        elif target in ["mp3", "nhac", "audio", "music"]:
+            db.set_download_mode("mp3")
+            new_mode = "mp3"
+        else:
+            await message.reply_text("💡 Cú pháp: <code>/mode movie</code> hoặc <code>/mode mp3</code>")
+            return
+    else:
+        # Đảo ngược chế độ hiện tại khi bấm nút reply keyboard hoặc gõ /mode đơn
+        new_mode = "mp3" if cur_mode == "movie" else "movie"
+        db.set_download_mode(new_mode)
+
+    if new_mode == "movie":
+        await message.reply_text(
+            "🎬 <b>ĐÃ CHUYỂN SANG CHẾ ĐỘ: TẢI PHIM (MOVIE MODE)</b>\n"
+            "──────────────────────\n"
+            "• Tất cả video tải về sẽ lưu thẳng vào <b>Topic Movie</b>.\n"
+            "• Giao diện tải tinh gọn chuyên biệt cho Video & Cắt đoạn (Ẩn nút MP3 thừa).",
+            reply_markup=build_reply_keyboard()
+        )
+    else:
+        await message.reply_text(
+            "🎵 <b>ĐÃ CHUYỂN SANG CHẾ ĐỘ: TẢI NHẠC (MP3 AUDIO MODE)</b>\n"
+            "──────────────────────\n"
+            "• Tất cả link gửi vào sẽ tự động bóc tách âm thanh 192kbps.\n"
+            "• File tải xong tự động lưu thẳng vào <b>Topic MP3</b>.",
+            reply_markup=build_reply_keyboard()
+        )
+
 
 
 # Trạng thái tiến trình đồng bộ video
@@ -1596,10 +1695,6 @@ def build_sniff_text_and_markup(task: dict) -> tuple[str, InlineKeyboardMarkup]:
         lines.append(" | ".join(meta_parts))
     lines.append(f"🌐 <b>Nguồn:</b> <code>{html.escape(domain)}</code>\n")
 
-    if duration >= 600:
-        lines.append(f"⚠️ <b>Video có thời lượng dài ({format_time(duration)})!</b>")
-        lines.append("💡 <i>Nên bấm nút <b>[✂️ Chọn đoạn tải]</b> để tải nhanh phân đoạn mong muốn (tránh tải cả video dài nhiều tiếng).</i>\n")
-
     lines.append(f"📦 <b>Tìm thấy {len(streams)} luồng khả dụng (Bấm nút bên dưới để tải):</b>\n")
 
     inline_buttons = []
@@ -1640,27 +1735,34 @@ def build_sniff_text_and_markup(task: dict) -> tuple[str, InlineKeyboardMarkup]:
         if idx < len(streams):
             lines.append("")
 
-        if is_stream_audio:
-            # Giao diện tải riêng cho luồng âm thanh / MP3
-            inline_buttons.append([
-                InlineKeyboardButton(f"🎵 Tải Audio MP3 (Luồng [{idx}])", callback_data=f"dl_{idx}_mp3")
-            ])
-        elif qualities and len(qualities) > 1:
-            stream_btn_row = [InlineKeyboardButton(f"🌟 L[{idx}] Gốc", callback_data=f"dl_{idx}_best")]
-            for q in qualities:
-                stream_btn_row.append(InlineKeyboardButton(f"{q}", callback_data=f"dl_{idx}_{q}"))
-            stream_btn_row.append(InlineKeyboardButton(f"🎵 MP3", callback_data=f"dl_{idx}_mp3"))
-            inline_buttons.append(stream_btn_row)
-        else:
-            inline_buttons.append([
-                InlineKeyboardButton(f"🌟 Tải Luồng [{idx}]", callback_data=f"dl_{idx}_best"),
-                InlineKeyboardButton(f"🎵 Tải MP3", callback_data=f"dl_{idx}_mp3")
-            ])
+        # Phân chia 2 chế độ riêng biệt: Movie vs MP3
+        current_mode = db.get_download_mode()
 
-        # Nút chọn đoạn tải trực quan cho luồng này (áp dụng cho cả video và audio)
-        inline_buttons.append([
-            InlineKeyboardButton(f"✂️ Chọn đoạn tải L[{idx}]", callback_data=f"cut_m_{idx}")
-        ])
+        if current_mode == "mp3":
+            # Chế độ MP3 Audio: Chỉ hiển thị nút tải Audio và Cắt Audio
+            inline_buttons.append([
+                InlineKeyboardButton(f"🎵 Tải MP3 (192k) L[{idx}]", callback_data=f"dl_{idx}_mp3"),
+                InlineKeyboardButton(f"✂️", callback_data=f"cut_m_{idx}")
+            ])
+        else:
+            # Chế độ Phim (Movie): Tinh gọn, xóa bỏ hoàn toàn nút tải MP3 không cần thiết
+            if is_stream_audio:
+                # Nếu trang chỉ phát audio mà đang ở mode movie
+                inline_buttons.append([
+                    InlineKeyboardButton(f"🎵 Tải Audio L[{idx}]", callback_data=f"dl_{idx}_mp3"),
+                    InlineKeyboardButton(f"✂️", callback_data=f"cut_m_{idx}")
+                ])
+            elif qualities and len(qualities) > 1:
+                stream_btn_row = [InlineKeyboardButton(f"🌟 L[{idx}] Gốc", callback_data=f"dl_{idx}_best")]
+                for q in qualities:
+                    stream_btn_row.append(InlineKeyboardButton(f"{q}", callback_data=f"dl_{idx}_{q}"))
+                stream_btn_row.append(InlineKeyboardButton(f"✂️", callback_data=f"cut_m_{idx}"))
+                inline_buttons.append(stream_btn_row)
+            else:
+                inline_buttons.append([
+                    InlineKeyboardButton(f"🌟 Tải Luồng [{idx}]", callback_data=f"dl_{idx}_best"),
+                    InlineKeyboardButton(f"✂️", callback_data=f"cut_m_{idx}")
+                ])
 
     inline_buttons.append([
         InlineKeyboardButton("📋 Xem hàng đợi", callback_data="cmd_queue"),
@@ -1671,41 +1773,91 @@ def build_sniff_text_and_markup(task: dict) -> tuple[str, InlineKeyboardMarkup]:
     return "\n".join(lines), InlineKeyboardMarkup(inline_buttons)
 
 
+SNIFF_SEMAPHORE = None
+SNIFF_WAITING_COUNT = 0
+
+
+def get_sniff_semaphore():
+    global SNIFF_SEMAPHORE
+    if SNIFF_SEMAPHORE is None:
+        SNIFF_SEMAPHORE = asyncio.Semaphore(2)
+    return SNIFF_SEMAPHORE
+
+
 async def process_url(client: Client, message: Message, page_url: str):
-    """Phân tích luồng và hiển thị các nút bấm Inline để chọn tải trực tiếp"""
+    """Phân tích luồng và hiển thị các nút bấm Inline để chọn tải trực tiếp (có Queue & Concurrency Control)"""
+    global SNIFF_WAITING_COUNT
     chat_id = message.chat.id
+    sem = get_sniff_semaphore()
 
-    status = await message.reply_text(
-        "🌐 <b>Đang phân tích và bắt luồng video...</b>\n"
-        "⚡ Tự động tối ưu hóa tốc độ tải trang..."
-    )
+    status = None
+    is_queued = sem.locked()
+    if is_queued:
+        SNIFF_WAITING_COUNT += 1
+        pos = SNIFF_WAITING_COUNT
+        try:
+            status = await message.reply_text(
+                f"⏳ <b>Đang chờ phân tích luồng...</b> (Hàng đợi #{pos})\n"
+                f"🛡 <i>Đang có link khác đang xử lý. Link của bạn đã được xếp vào hàng đợi để tránh nghẽn & quá tải RAM.</i>"
+            )
+        except Exception as e:
+            logger.warning(f"Lỗi gửi thông báo hàng đợi sniff: {e}")
+            status = None
 
-    result = await sniff_video_streams(page_url)
-    streams = result.get("streams", []) if isinstance(result, dict) else result
-    title = result.get("title", "Video") if isinstance(result, dict) else "Video"
-    duration = result.get("duration", 0) if isinstance(result, dict) else 0
-    file_size = result.get("file_size", 0) if isinstance(result, dict) else 0
+    acquired = False
+    try:
+        async with sem:
+            acquired = True
+            if is_queued:
+                SNIFF_WAITING_COUNT = max(0, SNIFF_WAITING_COUNT - 1)
 
-    if not streams:
-        await status.edit_text(
-            "❌ <b>Không tìm thấy luồng phát video khả dụng nào.</b>\n"
-            "💡 Vui lòng kiểm tra lại link hoặc trang có yêu cầu đăng nhập/CAPTCHA."
-        )
-        return
+            if status:
+                try:
+                    await status.edit_text(
+                        "🌐 <b>Đang phân tích và bắt luồng video...</b>\n"
+                        "⚡ Tự động tối ưu hóa tốc độ tải trang..."
+                    )
+                except Exception:
+                    pass
+            else:
+                try:
+                    status = await message.reply_text(
+                        "🌐 <b>Đang phân tích và bắt luồng video...</b>\n"
+                        "⚡ Tự động tối ưu hóa tốc độ tải trang..."
+                    )
+                except Exception as e:
+                    logger.error(f"Lỗi gửi tin nhắn sniff: {e}")
+                    return
 
-    task_data = {
-        "page_url": page_url,
-        "title": title,
-        "streams": streams,
-        "duration": duration,
-        "file_size": file_size,
-        "created_at": time.time()
-    }
-    SNIFFED_TASKS[chat_id] = task_data
-    SNIFFED_TASKS_BY_MSG[status.id] = task_data
+            result = await sniff_video_streams(page_url)
+            streams = result.get("streams", []) if isinstance(result, dict) else result
+            title = result.get("title", "Video") if isinstance(result, dict) else "Video"
+            duration = result.get("duration", 0) if isinstance(result, dict) else 0
+            file_size = result.get("file_size", 0) if isinstance(result, dict) else 0
 
-    text, markup = build_sniff_text_and_markup(task_data)
-    await status.edit_text(text, reply_markup=markup)
+            if not streams:
+                await status.edit_text(
+                    "❌ <b>Không tìm thấy luồng phát video khả dụng nào.</b>\n"
+                    "💡 Vui lòng kiểm tra lại link hoặc trang có yêu cầu đăng nhập/CAPTCHA."
+                )
+                return
+
+            task_data = {
+                "page_url": page_url,
+                "title": title,
+                "streams": streams,
+                "duration": duration,
+                "file_size": file_size,
+                "created_at": time.time()
+            }
+            SNIFFED_TASKS[chat_id] = task_data
+            SNIFFED_TASKS_BY_MSG[status.id] = task_data
+
+            text, markup = build_sniff_text_and_markup(task_data)
+            await status.edit_text(text, reply_markup=markup)
+    finally:
+        if is_queued and not acquired:
+            SNIFF_WAITING_COUNT = max(0, SNIFF_WAITING_COUNT - 1)
 
 
 @bot.on_message(ALLOWED_GROUP_FILTER & filters.command("save"))
@@ -2101,31 +2253,38 @@ async def run_pipeline_job(job: DownloadJob):
         # Lấy địa chỉ lưu trữ cấu hình (Supergroup Topic Vault hoặc Saved Messages/Kênh riêng)
         vault_topics = db.get_topic_destinations()
         group_id_val = vault_topics.get("group_id")
+        movie_gid_val = vault_topics.get("movie_group_id") or group_id_val
 
         target_dest = "me"
         target_thread_id = None
         dest_title = "Saved Messages"
 
-        if group_id_val:
+        if not job.is_audio_only and vault_topics.get("topic_movie"):
+            try:
+                target_thread_id = int(vault_topics["topic_movie"])
+            except ValueError:
+                target_thread_id = None
+            try:
+                target_dest = int(movie_gid_val)
+            except ValueError:
+                target_dest = movie_gid_val
+            dest_title = f"Topic Movie #{target_thread_id}"
+        elif job.is_audio_only and vault_topics.get("topic_mp3") and group_id_val:
+            try:
+                target_thread_id = int(vault_topics["topic_mp3"])
+            except ValueError:
+                target_thread_id = None
             try:
                 target_dest = int(group_id_val)
             except ValueError:
                 target_dest = group_id_val
-
-            if job.is_audio_only and vault_topics.get("topic_mp3"):
-                try:
-                    target_thread_id = int(vault_topics["topic_mp3"])
-                except ValueError:
-                    target_thread_id = None
-                dest_title = f"Topic MP3 #{target_thread_id}"
-            elif not job.is_audio_only and vault_topics.get("topic_movie"):
-                try:
-                    target_thread_id = int(vault_topics["topic_movie"])
-                except ValueError:
-                    target_thread_id = None
-                dest_title = f"Topic Movie #{target_thread_id}"
-            else:
-                dest_title = f"Nhóm Cloud ({target_dest})"
+            dest_title = f"Topic MP3 #{target_thread_id}"
+        elif group_id_val:
+            try:
+                target_dest = int(group_id_val)
+            except ValueError:
+                target_dest = group_id_val
+            dest_title = f"Nhóm Cloud ({target_dest})"
         else:
             raw_dest = db.get_upload_destination() or "me"
             try:
@@ -2185,8 +2344,16 @@ async def run_pipeline_job(job: DownloadJob):
                         "progress": tracker.callback
                     }
                     if target_thread_id is not None:
-                        upload_kwargs["message_thread_id"] = target_thread_id
-                    await user.send_audio(**upload_kwargs)
+                        upload_kwargs["reply_to_message_id"] = target_thread_id
+                    try:
+                        await user.send_audio(**upload_kwargs)
+                    except Exception as e:
+                        if "reply_to_message_id" in upload_kwargs:
+                            logger.warning(f"Lỗi gửi audio vào topic #{target_thread_id}: {e}. Thử gửi trực tiếp vào nhóm...")
+                            upload_kwargs.pop("reply_to_message_id", None)
+                            await user.send_audio(**upload_kwargs)
+                        else:
+                            raise
                 else:
                     duration, width, height = get_video_metadata(file_path)
                     if not created_thumb:
@@ -2205,8 +2372,16 @@ async def run_pipeline_job(job: DownloadJob):
                         "progress": tracker.callback
                     }
                     if target_thread_id is not None:
-                        upload_kwargs["message_thread_id"] = target_thread_id
-                    await user.send_video(**upload_kwargs)
+                        upload_kwargs["reply_to_message_id"] = target_thread_id
+                    try:
+                        await user.send_video(**upload_kwargs)
+                    except Exception as e:
+                        if "reply_to_message_id" in upload_kwargs:
+                            logger.warning(f"Lỗi gửi video vào topic #{target_thread_id}: {e}. Thử gửi trực tiếp vào nhóm...")
+                            upload_kwargs.pop("reply_to_message_id", None)
+                            await user.send_video(**upload_kwargs)
+                        else:
+                            raise
 
             job.state = "COMPLETED"
             job.completed_at = time.time()
