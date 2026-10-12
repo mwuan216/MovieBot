@@ -710,11 +710,22 @@ async def handle_document_file(client: Client, message: Message):
 
 
 ANTIGRAVITY_LOCK = asyncio.Lock()
-AGY_PATH = r"C:\Users\Administrator\.gemini\bin\agy.exe"
+# Antigravity CLI path resolution (Windows & Linux)
+AGY_PATH = None
+for _agy_cand in [
+    os.path.expanduser("~/.gemini/bin/agy"),
+    r"C:\Users\Administrator\.gemini\bin\agy.exe",
+    shutil.which("agy")
+]:
+    if _agy_cand and os.path.exists(_agy_cand):
+        AGY_PATH = _agy_cand
+        break
 
 
 def sync_gemini_creds():
-    """Đảm bảo token và cấu hình OAuth từ Administrator được đồng bộ sang LocalSystem systemprofile"""
+    """Đảm bảo token và cấu hình OAuth được đồng bộ nếu chạy trên Windows Service"""
+    if os.name != "nt":
+        return
     src = r"C:\Users\Administrator\.gemini"
     dst = r"C:\Windows\system32\config\systemprofile\.gemini"
     if os.path.exists(src):
@@ -732,9 +743,10 @@ def sync_gemini_creds():
 def ensure_keyring_credential():
     """
     Windows Credential Manager (wincred) lưu token Antigravity dưới target 'gemini:antigravity'
-    theo từng tài khoản Windows riêng biệt. Hàm này đảm bảo tài khoản đang chạy bot (kể cả NT AUTHORITY\\SYSTEM)
-    luôn có sẵn token hợp lệ trong Credential Manager.
+    theo từng tài khoản Windows riêng biệt. Chỉ kích hoạt trên Windows.
     """
+    if os.name != "nt":
+        return
     try:
         import ctypes
         from ctypes import wintypes
@@ -897,7 +909,16 @@ async def cmd_antigravity(client: Client, message: Message):
                 return
 
             # Kiểm tra an toàn cú pháp (Syntax Check) toàn bộ dự án trước khi áp dụng
-            py_bin = os.path.join(config.BASE_DIR, "venv", "Scripts", "python.exe")
+            py_bin = sys.executable
+            for cand_py in [
+                os.path.join(config.BASE_DIR, "venv", "Scripts", "python.exe"),
+                os.path.join(config.BASE_DIR, "venv", "bin", "python"),
+                os.path.join(config.BASE_DIR, "venv", "bin", "python3"),
+            ]:
+                if os.path.exists(cand_py):
+                    py_bin = cand_py
+                    break
+
             compile_proc = await asyncio.create_subprocess_exec(
                 py_bin, "-m", "py_compile", "main.py", "sniffer.py", "downloader.py", "db.py", "config.py",
                 cwd=config.BASE_DIR,
@@ -928,28 +949,37 @@ async def cmd_antigravity(client: Client, message: Message):
                 f"🔄 <b>Dịch vụ MovieBot đang tự động khởi động lại để áp dụng phiên bản mới...</b>"
             )
 
-            # Khởi động lại Windows Service an toàn và tách biệt khỏi process hiện tại
-            restart_script = (
-                "$svc = 'MovieBot'; "
-                "Start-Sleep -Seconds 3; "
-                "Restart-Service -Name $svc -Force"
-            )
-            creation_flags = 0
-            if hasattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB"):
-                creation_flags |= subprocess.CREATE_BREAKAWAY_FROM_JOB
-            if hasattr(subprocess, "CREATE_NEW_PROCESS_GROUP"):
-                creation_flags |= subprocess.CREATE_NEW_PROCESS_GROUP
-
-            try:
-                subprocess.Popen(
-                    ["powershell.exe", "-NoProfile", "-WindowStyle", "Hidden", "-Command", restart_script],
-                    cwd=config.BASE_DIR,
-                    creationflags=creation_flags
+            # Khởi động lại service: Windows Service (MovieBot) hoặc Linux systemd (moviebot)
+            if os.name == "nt":
+                restart_script = (
+                    "$svc = 'MovieBot'; "
+                    "Start-Sleep -Seconds 3; "
+                    "Restart-Service -Name $svc -Force"
                 )
-            except Exception:
+                creation_flags = 0
+                if hasattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB"):
+                    creation_flags |= subprocess.CREATE_BREAKAWAY_FROM_JOB
+                if hasattr(subprocess, "CREATE_NEW_PROCESS_GROUP"):
+                    creation_flags |= subprocess.CREATE_NEW_PROCESS_GROUP
+
+                try:
+                    subprocess.Popen(
+                        ["powershell.exe", "-NoProfile", "-WindowStyle", "Hidden", "-Command", restart_script],
+                        cwd=config.BASE_DIR,
+                        creationflags=creation_flags
+                    )
+                except Exception:
+                    subprocess.Popen(
+                        ["powershell.exe", "-NoProfile", "-WindowStyle", "Hidden", "-Command", restart_script],
+                        cwd=config.BASE_DIR
+                    )
+            else:
+                # Ubuntu / Linux: systemctl restart moviebot
+                linux_restart_script = "sleep 3 && (systemctl restart moviebot || systemctl --user restart moviebot || pkill -f 'python.*main.py')"
                 subprocess.Popen(
-                    ["powershell.exe", "-NoProfile", "-WindowStyle", "Hidden", "-Command", restart_script],
-                    cwd=config.BASE_DIR
+                    ["sh", "-c", linux_restart_script],
+                    cwd=config.BASE_DIR,
+                    start_new_session=True
                 )
 
         except Exception as e:
@@ -1618,10 +1648,20 @@ async def run_pipeline_job(job: DownloadJob):
         if not job.download_started_at:
             job.download_started_at = time.time()
 
+        target_stream_url = job.stream_info["url"]
+        if job.quality and job.stream_info.get("quality_urls"):
+            q_clean = job.quality.lower().strip()
+            q_with_p = q_clean if q_clean.endswith("p") else f"{q_clean}p"
+            q_without_p = q_clean.rstrip("p")
+            q_urls = job.stream_info["quality_urls"]
+            matched_url = q_urls.get(q_with_p) or q_urls.get(q_without_p)
+            if matched_url:
+                target_stream_url = matched_url
+
         file_paths, downloaded_title = await current_loop.run_in_executor(
             None,
             download_stream,
-            job.stream_info["url"],
+            target_stream_url,
             referer,
             job.stream_info.get("origin", ""),
             job.stream_info.get("cookie", ""),

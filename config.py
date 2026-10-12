@@ -1,4 +1,5 @@
 import os
+import shutil
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -9,8 +10,21 @@ BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "8918652646:AAH_htJd3yoe35_2L3YWFdXt
 DOWNLOAD_DIR = os.path.join(BASE_DIR, "downloads")
 FFMPEG_TEMP_DIR = os.path.join(BASE_DIR, "ffmpeg_temp")
 
-FFMPEG_PATH = os.path.join(BASE_DIR, "ffmpeg.exe")
-FFPROBE_PATH = os.path.join(BASE_DIR, "ffprobe.exe")
+# Cross-platform ffmpeg/ffprobe: Check local project dir first, then system PATH
+def _find_binary(name: str) -> str:
+    # 1. Local executable with exact name or .exe
+    for candidate in [os.path.join(BASE_DIR, name), os.path.join(BASE_DIR, f"{name}.exe")]:
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK or os.R_OK):
+            return candidate
+    # 2. System PATH (Ubuntu: /usr/bin/ffmpeg, Windows: PATH env)
+    which_path = shutil.which(name)
+    if which_path:
+        return which_path
+    # 3. Fallback to default
+    return os.path.join(BASE_DIR, f"{name}.exe" if os.name == "nt" else name)
+
+FFMPEG_PATH = _find_binary("ffmpeg")
+FFPROBE_PATH = _find_binary("ffprobe")
 
 CONTROL_GROUP_ID = int(os.getenv("CONTROL_GROUP_ID", "-1004495574377"))
 MAX_SAFE_BYTES = int(os.getenv("MAX_SAFE_BYTES", str(1950 * 1024 * 1024)))

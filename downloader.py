@@ -136,7 +136,7 @@ def download_remote_poster(thumbnail_url: str, output_thumb: str) -> str:
         req = urllib.request.Request(
             thumbnail_url,
             headers={
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
                 "Referer": thumbnail_url
             }
         )
@@ -504,7 +504,7 @@ def download_stream(stream_url: str, referer_url: str, origin_url: str = "", coo
     cdn_origin = f"{parsed_stream.scheme}://{parsed_stream.netloc}"
 
     headers = {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36',
         'Accept': '*/*',
         'Accept-Language': 'vi,en-US;q=0.9,en;q=0.8',
         'Referer': referer_url if referer_url else f"{cdn_origin}/",
@@ -558,7 +558,17 @@ def download_stream(stream_url: str, referer_url: str, origin_url: str = "", coo
                 "⏳ Quá trình này có thể mất vài giây đến vài chục giây tùy kích thước."
             )
 
-    aria2_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bin", "aria2c.exe")
+    # Cross-platform aria2c: local bin folder or system PATH
+    aria2_path = None
+    for cand in [
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "bin", "aria2c.exe"),
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "bin", "aria2c"),
+        shutil.which("aria2c")
+    ]:
+        if cand and os.path.exists(cand):
+            aria2_path = cand
+            break
+
     cookies_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cookies.txt")
 
     if is_audio_only:
@@ -585,6 +595,7 @@ def download_stream(stream_url: str, referer_url: str, origin_url: str = "", coo
         'format': format_selector,
         'merge_output_format': 'mp4' if not is_audio_only else None,
         'http_headers': headers,
+        'hls_prefer_native': True,
         'ffmpeg_location': config.FFMPEG_PATH,
         'concurrent_fragment_downloads': 12,
         'buffersize': 1024 * 1024 * 16,
@@ -600,6 +611,12 @@ def download_stream(stream_url: str, referer_url: str, origin_url: str = "", coo
         } if not is_audio_only else {},
         'progress_hooks': [ytdl_hook],
     }
+
+    try:
+        from yt_dlp.networking.impersonate import ImpersonateTarget
+        ydl_opts['impersonate'] = ImpersonateTarget.from_str('chrome')
+    except Exception:
+        pass
 
     is_m3u8 = ".m3u8" in stream_url.lower()
 

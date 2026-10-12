@@ -1,17 +1,41 @@
 import os
 import re
+import json
 import asyncio
 from urllib.parse import urlparse
+import html
 import urllib.request
 import yt_dlp
 from playwright.async_api import async_playwright
 import config
 
+try:
+    from curl_cffi import requests as cffi_requests
+except ImportError:
+    cffi_requests = None
+
 from downloader import format_bytes, format_time
 
-CHROME_PATH = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
-if not os.path.exists(CHROME_PATH):
-    CHROME_PATH = r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"
+# Cross-platform Chrome / Chromium binary detection (Windows & Ubuntu/Linux)
+CHROME_PATH = None
+_chrome_candidates = [
+    # Windows paths
+    r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+    r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+    # Ubuntu / Linux paths
+    "/usr/bin/google-chrome",
+    "/usr/bin/google-chrome-stable",
+    "/usr/bin/chromium-browser",
+    "/usr/bin/chromium",
+    "/snap/bin/chromium",
+]
+for _cand in _chrome_candidates:
+    if os.path.exists(_cand):
+        CHROME_PATH = _cand
+        break
+
+if not CHROME_PATH:
+    CHROME_PATH = shutil.which("google-chrome") or shutil.which("chromium") or shutil.which("chromium-browser")
 
 MEDIA_EXTENSIONS = ('.m3u8', '.mp4', '.mkv', '.webm')
 BLOCKED_RESOURCE_TYPES = set()
@@ -180,6 +204,485 @@ def extract_direct_media(url: str):
     return None
 
 
+def resolve_blogger_token(token: str) -> list:
+    """
+    Bóc tách các định dạng video từ token Blogger qua batchexecute RPC.
+    Trả về danh sách các stream: [{"url": ..., "height": ..., "itag": ...}]
+    """
+    inner = json.dumps([token, None, 0])
+    req_data = json.dumps([[["WcwnYd", inner, None, "generic"]]])
+    post_body = urllib.parse.urlencode({'f.req': req_data}).encode('utf-8')
+    url = "https://www.blogger.com/_/BloggerVideoPlayerUi/data/batchexecute?rpcids=WcwnYd"
+    req = urllib.request.Request(
+        url,
+        data=post_body,
+        headers={
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36',
+            'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+            'Referer': f'https://www.blogger.com/video.g?token={token}'
+        }
+    )
+    results = []
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            content = resp.read().decode('utf-8', errors='ignore')
+
+        for line in content.splitlines():
+            if line.startswith('[[') or 'wrb.fr' in line:
+                try:
+                    parsed = json.loads(line)
+                    for item in parsed:
+                        if len(item) > 2 and item[1] == "WcwnYd":
+                            sub = json.loads(item[2])
+                            if len(sub) > 2 and isinstance(sub[2], list):
+                                for s in sub[2]:
+                                    if isinstance(s, list) and s:
+                                        stream_url = s[0]
+                                        itag_m = re.search(r'[?&]itag=(\d+)', stream_url)
+                                        itag = int(itag_m.group(1)) if itag_m else 0
+                                        itag_map = {37: 1080, 22: 720, 18: 360, 59: 480, 78: 480}
+                                        h = itag_map.get(itag, 720 if itag == 22 else 360)
+                                        results.append({
+                                            'url': stream_url,
+                                            'height': h,
+                                            'itag': itag
+                                        })
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    return results
+
+
+def unpack_dean_edwards(p: str, a: int, c: int, k_str: str) -> str:
+    """Giải mã script nén theo chuẩn Dean Edwards Packer (MissAV, Surrit, video players)"""
+    k_list = k_str.split('|')
+    def unbase(val: str, base: int) -> int:
+        digits = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'
+        res = 0
+        for char in val:
+            res = res * base + digits.index(char)
+        return res
+
+    def replace_token(match):
+        token = match.group(0)
+        try:
+            idx = int(token, a) if a <= 36 else unbase(token, a)
+            if idx < len(k_list) and k_list[idx]:
+                return k_list[idx]
+        except Exception:
+            pass
+        return token
+
+    return re.sub(r'\b\w+\b', replace_token, p)
+
+
+def extract_missav(page_url: str) -> dict:
+    """
+    Trích xuất luồng video trực tiếp từ MissAV và các website họ hàng (missav.ai, missav.com, thisav, surrit...)
+    Sử dụng curl_cffi TLS Chrome impersonate để vượt qua Cloudflare Turnstile/WAF siêu tốc (0.5s - 1.2s)
+    và giải mã Dean Edwards JS packer để lấy playlist .m3u8 cùng toàn bộ độ phân giải (720p, 480p, 360p).
+    """
+    if not cffi_requests:
+        return None
+
+    parsed = urlparse(page_url)
+    page_origin = f"{parsed.scheme}://{parsed.netloc}"
+
+    headers = {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+        'Accept-Language': 'vi,en-US;q=0.9,en;q=0.8',
+        'Referer': f"{page_origin}/",
+    }
+
+    try:
+        r = cffi_requests.get(page_url, headers=headers, impersonate='chrome120', timeout=15)
+        if r.status_code != 200 or not r.text:
+            return None
+        page_html = r.text
+    except Exception:
+        return None
+
+    # Title
+    og_title_m = re.search(r'<meta\s+property=["\']og:title["\']\s+content=["\'](.*?)["\']', page_html, re.I)
+    title = og_title_m.group(1) if og_title_m else ""
+    if not title:
+        t_m = re.search(r'<title>(.*?)</title>', page_html, re.I)
+        title = t_m.group(1) if t_m else ""
+    if title:
+        title = re.sub(r'\s*\|\s*MissAV.*$', '', title, flags=re.I).strip()
+        title = html.unescape(title)
+
+    # Thumbnail
+    og_img_m = re.search(r'<meta\s+property=["\']og:image["\']\s+content=["\'](.*?)["\']', page_html, re.I)
+    thumbnail = og_img_m.group(1) if og_img_m else ""
+
+    # Duration
+    duration = 0
+    dur_m = re.search(r'<meta\s+property=["\']og:video:duration["\']\s+content=["\'](\d+)["\']', page_html, re.I)
+    if dur_m:
+        duration = int(dur_m.group(1))
+
+    # Giải mã các khối Dean Edwards JavaScript
+    pattern = r"eval\(function\(p,a,c,k,e,[rd]\)\{.+?return p\}\('(.*?)',(\d+),(\d+),'(.*?)'\.split\('\|'\)"
+    matches = re.findall(pattern, page_html, re.DOTALL)
+
+    playlist_url = None
+    direct_streams = {}
+
+    for p, a, c, k in matches:
+        unpacked = unpack_dean_edwards(p, int(a), int(c), k)
+        m_playlist = re.search(r"https?://[^\s'\",;]+/playlist\.m3u8", unpacked)
+        if m_playlist:
+            playlist_url = m_playlist.group(0)
+
+        m3u8_all = re.findall(r"(https?://[^\s'\",;]+(?:/\d+p/video\.m3u8|\.m3u8))", unpacked)
+        for u in m3u8_all:
+            if "playlist" not in u:
+                q_match = re.search(r'/(\d{3,4})p/', u)
+                if q_match:
+                    direct_streams[f"{q_match.group(1)}p"] = u
+
+    if not playlist_url and not direct_streams:
+        # Kiểm tra nếu có m3u8 trực tiếp trong mã HTML không bị mã hóa
+        direct_m3u8 = re.search(r"https?://[^\s'\",;]+surrit\.com[^\s'\",;]+\.m3u8", page_html)
+        if direct_m3u8:
+            playlist_url = direct_m3u8.group(0)
+        else:
+            return None
+
+    main_stream_url = playlist_url or list(direct_streams.values())[0]
+
+    qualities = []
+    quality_sizes = {}
+    quality_urls = {}
+
+    # Tải file playlist.m3u8 để bóc tách thông số bitrate và các độ phân giải
+    if playlist_url:
+        try:
+            pl_resp = cffi_requests.get(
+                playlist_url,
+                headers={'Referer': f"{page_origin}/", 'User-Agent': headers['User-Agent']},
+                impersonate='chrome120',
+                timeout=10
+            )
+            if pl_resp.status_code == 200:
+                qualities, quality_sizes = parse_m3u8_info(pl_resp.text, duration)
+                base_dir = playlist_url.rsplit('/', 1)[0]
+                for q in qualities:
+                    quality_urls[q] = f"{base_dir}/{q}/video.m3u8"
+        except Exception:
+            pass
+
+    if not qualities and direct_streams:
+        qualities = list(direct_streams.keys())
+        quality_urls = direct_streams
+
+    return {
+        "title": title or "MissAV Video",
+        "thumbnail": thumbnail,
+        "duration": duration,
+        "streams": [{
+            "url": main_stream_url,
+            "type": "HLS (.m3u8)",
+            "referer": f"{page_origin}/",
+            "origin": page_origin,
+            "cookie": "",
+            "qualities": qualities,
+            "quality_sizes": quality_sizes,
+            "quality_urls": quality_urls,
+            "file_size": 0,
+            "duration": duration
+        }]
+    }
+
+
+def extract_movie_loader_site(page_url: str) -> dict:
+    """
+    Trích xuất trực tiếp siêu tốc cho các trang dùng movieLoader / get.video.php / emb.cd-vs.com (viet69, vlxx,...)
+    Không cần khởi động Playwright, tốc độ phản hồi chỉ 0.3 - 0.8 giây!
+    """
+    parsed_input = urlparse(page_url)
+    page_origin = f"{parsed_input.scheme}://{parsed_input.netloc}"
+    user_agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
+
+    # Trường hợp link trực tiếp là Blogger video
+    if "blogger.com/video.g" in page_url:
+        token_m = re.search(r'token=([a-zA-Z0-9_-]+)', page_url)
+        if token_m:
+            blogger_streams = resolve_blogger_token(token_m.group(1))
+            if blogger_streams:
+                blogger_streams.sort(key=lambda x: x['height'], reverse=True)
+                qualities = [f"{s['height']}p" for s in blogger_streams]
+                best_s = blogger_streams[0]
+                dur_m = re.search(r'[?&]dur=([\d.]+)', best_s['url'])
+                dur = int(float(dur_m.group(1))) if dur_m else 0
+                q_urls = {f"{s['height']}p": s['url'] for s in blogger_streams}
+                q_sizes = {}
+                std_bitrates = {1080: 2500, 720: 1200, 480: 600, 360: 350}
+                for q_item in blogger_streams:
+                    h_val = q_item['height']
+                    rate = std_bitrates.get(h_val, 1200) * 1000
+                    if dur > 0:
+                        q_sizes[f"{h_val}p"] = format_bytes(int(rate / 8 * dur))
+                return {
+                    "title": "Blogger Video",
+                    "thumbnail": "",
+                    "duration": dur,
+                    "streams": [{
+                        "url": best_s['url'],
+                        "quality_urls": q_urls,
+                        "type": "Google CDN / MP4",
+                        "referer": "https://www.blogger.com/",
+                        "origin": "https://www.blogger.com",
+                        "cookie": "",
+                        "qualities": qualities,
+                        "quality_sizes": q_sizes,
+                        "file_size": 0,
+                        "duration": dur
+                    }]
+                }
+
+    req = urllib.request.Request(
+        page_url,
+        headers={
+            'User-Agent': user_agent,
+            'Referer': page_origin,
+        }
+    )
+
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            html = resp.read().decode('utf-8', errors='ignore')
+    except Exception:
+        return None
+
+    if "movieLoader" not in html and "get.video.php" not in html and "video2-btn" not in html:
+        return None
+
+    # Lấy title
+    page_title = ""
+    og_title_m = re.search(r'<meta\s+property=["\']og:title["\']\s+content=["\'](.*?)["\']', html, re.I)
+    if og_title_m:
+        page_title = og_title_m.group(1)
+    else:
+        title_m = re.search(r'<title>(.*?)</title>', html, re.I)
+        if title_m:
+            page_title = title_m.group(1)
+
+    if page_title:
+        page_title = re.sub(r'\s*[-|–]\s*(?:Viet69|VIET69).*$', '', page_title).strip()
+        page_title = re.sub(r'[\r\n\t]+', ' ', page_title).strip()
+        page_title = re.sub(r'\s{2,}', ' ', page_title)
+
+    # Lấy thumbnail
+    thumbnail_url = ""
+    og_img_m = re.search(r'<meta\s+property=["\']og:image["\']\s+content=["\'](.*?)["\']', html, re.I)
+    if og_img_m:
+        thumbnail_url = og_img_m.group(1)
+
+    # Tìm danh sách server
+    servers = []
+    btn_matches = re.findall(
+        r'<button[^>]+class=["\'][^"\']*video2-btn[^"\']*["\'][^>]*>',
+        html,
+        re.I
+    )
+    for btn_tag in btn_matches:
+        vid_m = re.search(r'data-video=["\']([^"\']+)["\']', btn_tag)
+        type_m = re.search(r'data-type=["\']([^"\']+)["\']', btn_tag)
+        if vid_m:
+            m_id = vid_m.group(1)
+            t_val = type_m.group(1) if type_m else "25"
+            servers.append((m_id, t_val))
+
+    loader_m = re.search(r'<div[^>]+class=["\'][^"\']*movieLoader[^"\']*["\'][^>]*>', html, re.I)
+    if loader_m:
+        vid_m = re.search(r'data-movie=["\']([^"\']+)["\']', loader_m.group(0))
+        type_m = re.search(r'data-type=["\']([^"\']+)["\']', loader_m.group(0))
+        if vid_m:
+            m_id = vid_m.group(1)
+            t_val = type_m.group(1) if type_m else "25"
+            if (m_id, t_val) not in servers:
+                servers.insert(0, (m_id, t_val))
+
+    if not servers:
+        return None
+
+    captured_streams = []
+    seen_stream_urls = set()
+    overall_duration = 0
+
+    for s_idx, (movie_id, movie_type) in enumerate(servers, start=1):
+        ajax_endpoint = f"{page_origin}/get.xvideo.php" if str(movie_type) == "10" else f"{page_origin}/get.video.php"
+        post_data = urllib.parse.urlencode({
+            'movie_id': movie_id,
+            'type': movie_type,
+            'index': str(s_idx)
+        }).encode('utf-8')
+
+        ajax_req = urllib.request.Request(
+            ajax_endpoint,
+            data=post_data,
+            headers={
+                'User-Agent': user_agent,
+                'Referer': page_url,
+                'Origin': page_origin,
+                'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+                'X-Requested-With': 'XMLHttpRequest'
+            }
+        )
+        try:
+            with urllib.request.urlopen(ajax_req, timeout=6) as a_resp:
+                ajax_html = a_resp.read().decode('utf-8', errors='ignore')
+        except Exception:
+            continue
+
+        iframe_src_m = re.search(r'<iframe[^>]+src=["\']([^"\']+)["\']', ajax_html, re.I)
+        if not iframe_src_m:
+            continue
+        embed_url = iframe_src_m.group(1)
+        if embed_url.startswith('//'):
+            embed_url = 'https:' + embed_url
+
+        # Kiểm tra embed_url từ cd-vs.com
+        cd_vs_match = re.search(r'(?:emb|play|cdn\d*)\.cd-vs\.com/embed/([a-zA-Z0-9-]+)', embed_url)
+        if cd_vs_match:
+            uuid_val = cd_vs_match.group(1)
+            api_url = f"https://emb.cd-vs.com/api/get-video?id={uuid_val}&counter=0"
+            api_req = urllib.request.Request(
+                api_url,
+                headers={
+                    'User-Agent': user_agent,
+                    'Referer': embed_url,
+                    'Origin': 'https://emb.cd-vs.com',
+                    'Accept': 'application/json, text/plain, */*'
+                }
+            )
+            try:
+                with urllib.request.urlopen(api_req, timeout=6) as api_resp:
+                    api_json = json.loads(api_resp.read().decode('utf-8', errors='ignore'))
+            except Exception:
+                continue
+
+            target_url = api_json.get("url") or ""
+            if not target_url and api_json.get("urls"):
+                target_url = api_json["urls"][0]
+
+            if not target_url:
+                continue
+
+            # Trường hợp 1: Target là Blogger video (Google Video CDN)
+            if "blogger.com/video.g" in target_url:
+                token_m = re.search(r'token=([a-zA-Z0-9_-]+)', target_url)
+                if token_m:
+                    token_val = token_m.group(1)
+                    blogger_streams = resolve_blogger_token(token_val)
+                    if blogger_streams:
+                        blogger_streams.sort(key=lambda x: x['height'], reverse=True)
+                        qualities = [f"{s['height']}p" for s in blogger_streams]
+                        best_s = blogger_streams[0]
+                        b_url = best_s['url']
+                        if b_url not in seen_stream_urls:
+                            seen_stream_urls.add(b_url)
+                            dur_m = re.search(r'[?&]dur=([\d.]+)', b_url)
+                            dur = int(float(dur_m.group(1))) if dur_m else 0
+                            if dur > overall_duration:
+                                overall_duration = dur
+
+                            q_urls = {f"{s['height']}p": s['url'] for s in blogger_streams}
+                            q_sizes = {}
+                            std_bitrates = {1080: 2500, 720: 1200, 480: 600, 360: 350}
+                            for q_item in blogger_streams:
+                                h_val = q_item['height']
+                                rate = std_bitrates.get(h_val, 1200) * 1000
+                                if dur > 0:
+                                    q_sizes[f"{h_val}p"] = format_bytes(int(rate / 8 * dur))
+
+                            captured_streams.append({
+                                "url": b_url,
+                                "quality_urls": q_urls,
+                                "type": f"Server #{s_idx} (Google CDN / MP4)",
+                                "referer": "https://www.blogger.com/",
+                                "origin": "https://www.blogger.com",
+                                "cookie": "",
+                                "qualities": qualities,
+                                "quality_sizes": q_sizes,
+                                "file_size": 0,
+                                "duration": dur
+                            })
+
+            # Trường hợp 2: Target là luồng HLS (.m3u8)
+            elif ".m3u8" in target_url.lower():
+                if target_url not in seen_stream_urls:
+                    seen_stream_urls.add(target_url)
+                    dur = 0
+                    qualities = []
+                    quality_sizes = {}
+                    try:
+                        m3u8_req = urllib.request.Request(
+                            target_url,
+                            headers={
+                                'User-Agent': user_agent,
+                                'Referer': 'https://emb.cd-vs.com/',
+                                'Origin': 'https://emb.cd-vs.com'
+                            }
+                        )
+                        with urllib.request.urlopen(m3u8_req, timeout=6) as m_resp:
+                            m3u8_content = m_resp.read().decode('utf-8', errors='ignore')
+                            extinfs = re.findall(r"#EXTINF:([\d.]+)", m3u8_content)
+                            if extinfs:
+                                dur = int(sum(float(x) for x in extinfs))
+                            qualities, quality_sizes = parse_m3u8_info(m3u8_content, dur)
+                    except Exception:
+                        pass
+
+                    if dur > overall_duration:
+                        overall_duration = dur
+
+                    if not qualities:
+                        qualities = ["720p"]
+
+                    captured_streams.append({
+                        "url": target_url,
+                        "type": f"Server #{s_idx} (HLS .m3u8)",
+                        "referer": "https://emb.cd-vs.com/",
+                        "origin": "https://emb.cd-vs.com",
+                        "cookie": "",
+                        "qualities": qualities,
+                        "quality_sizes": quality_sizes,
+                        "file_size": 0,
+                        "duration": dur
+                    })
+
+            # Trường hợp 3: MP4 trực tiếp từ cd-vs hoặc nguồn khác
+            elif ".mp4" in target_url.lower():
+                if target_url not in seen_stream_urls:
+                    seen_stream_urls.add(target_url)
+                    captured_streams.append({
+                        "url": target_url,
+                        "type": f"Server #{s_idx} (MP4 Direct)",
+                        "referer": "https://emb.cd-vs.com/",
+                        "origin": "https://emb.cd-vs.com",
+                        "cookie": "",
+                        "qualities": ["720p"],
+                        "quality_sizes": {},
+                        "file_size": 0,
+                        "duration": 0
+                    })
+
+    if not captured_streams:
+        return None
+
+    return {
+        "title": page_title or f"Video_{parsed_input.netloc}",
+        "thumbnail": thumbnail_url,
+        "duration": overall_duration,
+        "streams": captured_streams
+    }
+
+
 def extract_with_ytdlp(url: str):
     """
     Fast-path: Thử trích xuất bằng yt-dlp đối với các nền tảng phổ biến
@@ -265,8 +768,28 @@ async def sniff_video_streams(page_url: str, timeout_sec: int = 15) -> dict:
     if direct_res:
         return direct_res
 
-    # 2. Fast-path yt-dlp
     loop = asyncio.get_running_loop()
+    parsed_input = urlparse(page_url)
+    domain_lower = parsed_input.netloc.lower()
+
+    # 2. Fast-path MissAV / Surrit / ThisAV (Cloudflare Turnstile bypass siêu tốc)
+    if any(k in domain_lower for k in ['missav', 'thisav', '123av', 'kizzew', 'myav', 'surrit']):
+        try:
+            missav_res = await loop.run_in_executor(None, extract_missav, page_url)
+            if missav_res and missav_res.get("streams"):
+                return missav_res
+        except Exception:
+            pass
+
+    # 3. Fast-path các trang movieLoader / embed (viet69, vlxx, cd-vs, blogger,...)
+    try:
+        movie_res = await loop.run_in_executor(None, extract_movie_loader_site, page_url)
+        if movie_res and movie_res.get("streams"):
+            return movie_res
+    except Exception:
+        pass
+
+    # 3. Fast-path yt-dlp
     try:
         ytdl_res = await loop.run_in_executor(None, extract_with_ytdlp, page_url)
         if ytdl_res and ytdl_res.get("streams"):
@@ -303,7 +826,13 @@ async def sniff_video_streams(page_url: str, timeout_sec: int = 15) -> dict:
         try:
             browser = await p.chromium.launch(channel="chrome", **launch_kwargs)
         except Exception:
-            browser = await p.chromium.launch(executable_path=CHROME_PATH, **launch_kwargs)
+            if CHROME_PATH and os.path.exists(CHROME_PATH):
+                try:
+                    browser = await p.chromium.launch(executable_path=CHROME_PATH, **launch_kwargs)
+                except Exception:
+                    browser = await p.chromium.launch(**launch_kwargs)
+            else:
+                browser = await p.chromium.launch(**launch_kwargs)
 
         context = await browser.new_context(
             user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
@@ -348,7 +877,7 @@ async def sniff_video_streams(page_url: str, timeout_sec: int = 15) -> dict:
                 return
 
             is_m3u8 = '.m3u8' in path or 'mpegurl' in c_type
-            is_mp4 = path.endswith('.mp4') or 'video/mp4' in c_type
+            is_mp4 = path.endswith('.mp4') or 'video/mp4' in c_type or ('videoplayback' in path and 'video' in c_type)
 
             if (is_m3u8 or is_mp4) and not any(ad in req_url.lower() for ad in AD_DOMAINS):
                 seen_urls.add(req_url)
@@ -408,20 +937,36 @@ async def sniff_video_streams(page_url: str, timeout_sec: int = 15) -> dict:
             except Exception:
                 pass
 
-            # Tự động kích hoạt phát video trong các frame
-            for frame in page.frames:
+            # Tự động kích hoạt phát video trong các frame và chờ bắt luồng
+            poll_interval = 1.0
+            total_waited = 0.0
+            max_wait = float(timeout_sec)
+            while total_waited < max_wait:
+                if stream_detected_event.is_set() and captured_streams:
+                    break
+                for frame in page.frames:
+                    try:
+                        await frame.evaluate("""() => {
+                            const playBtns = document.querySelectorAll(
+                                '.play-btn, .vjs-big-play-button, .jw-display-icon-container, ' +
+                                'button[aria-label="Play"], .plyr__control--overlaid, .art-state, ' +
+                                '.video-placeholder, #jsReadyPlay, .video-icon__play, .movieLoader, ' +
+                                'main, .play-wrapper, [class*="play"], [id*="play"]'
+                            );
+                            playBtns.forEach(b => { try { b.click(); } catch(e) {} });
+                            const vids = document.querySelectorAll('video');
+                            vids.forEach(v => { v.muted = true; v.play().catch(() => {}); });
+                        }""")
+                    except Exception:
+                        pass
                 try:
-                    await frame.evaluate("""() => {
-                        const playBtns = document.querySelectorAll(
-                            '.play-btn, .vjs-big-play-button, .jw-display-icon-container, ' +
-                            'button[aria-label="Play"], .plyr__control--overlaid, .art-state'
-                        );
-                        playBtns.forEach(b => b.click());
-                        const vids = document.querySelectorAll('video');
-                        vids.forEach(v => { v.muted = true; v.play().catch(() => {}); });
-                    }""")
-                except Exception:
+                    await asyncio.wait_for(stream_detected_event.wait(), timeout=poll_interval)
+                    break
+                except asyncio.TimeoutError:
                     pass
+                total_waited += poll_interval
+
+            await asyncio.sleep(1.5)
 
             # Lấy thời lượng video từ DOM nếu có
             try:
@@ -445,13 +990,6 @@ async def sniff_video_streams(page_url: str, timeout_sec: int = 15) -> dict:
             except Exception:
                 pass
 
-            # Chờ bắt luồng
-            try:
-                await asyncio.wait_for(stream_detected_event.wait(), timeout=6.0)
-                await asyncio.sleep(2.0)
-            except asyncio.TimeoutError:
-                await asyncio.sleep(2.0)
-
             cookies = await context.cookies()
             cookie_str = "; ".join([f"{c['name']}={c['value']}" for c in cookies])
         except Exception:
@@ -459,6 +997,14 @@ async def sniff_video_streams(page_url: str, timeout_sec: int = 15) -> dict:
         finally:
             try:
                 await browser.close()
+            except Exception:
+                pass
+
+        if not captured_streams:
+            try:
+                missav_res = await loop.run_in_executor(None, extract_missav, page_url)
+                if missav_res and missav_res.get("streams"):
+                    return missav_res
             except Exception:
                 pass
 

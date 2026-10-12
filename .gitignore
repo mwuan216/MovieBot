@@ -1,10 +1,57 @@
-*.json
+# Python cache & virtual environment
 __pycache__/
-jobs/
-downloads/
-output/
+*.py[cod]
+*$py.class
+venv/
+env/
+.env/
+
+# Telegram Sessions & Credentials (thông tin đăng nhập máy chủ/cá nhân)
+*.session
+*.session-journal
+*.session-journal*
+*.session*
+cookies.txt
+*.cookie
+
+# Database files (database tự động tạo khi chạy init_db)
+*.db
+*.db-journal
+*.sqlite
+*.sqlite3
+user_vault.db
+tele_movie.db
+
+# Log files & runtime temporary files
 *.log
+bot_stdout.log
+bot_stderr.log
+*.part
+*.ytdl
+
+# Video/Media downloads & temp conversion folders
+downloads/
+ffmpeg_temp/
+jobs/
+output/
+*.mp4
+*.mkv
+*.webm
+*.ts
+*.m3u8
+*.mp3
+*.aac
+*.jpg
+*.jpeg
+*.png
+*.webp
+
+# IDEs & Editor configs
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
 *.bak
 *.*.bak
-*.session
-venv/
+!package*.json
