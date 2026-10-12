@@ -15,11 +15,30 @@ Dự án **MovieBot (Dual-Engine)** hỗ trợ chạy mượt mà trên cả **W
 
 ---
 
-## 💻 2. CÀI ĐẶT TRÊN WINDOWS
+## ⚡ CÀI ĐẶT NHANH NHẤT (1-CLICK SETUP)
+
+### 💻 Trên Windows:
+Chỉ cần tải/clone repo về và click đúp vào file:
+```cmd
+setup.bat
+```
+*(File này sẽ tự động: tạo venv, cài full thư viện `requirements.txt`, cài Playwright Chromium và chạy bot ngay lập tức).*
+
+---
+
+### 🐧 Trên Ubuntu / Linux VPS:
+Chạy 1 dòng lệnh duy nhất trong thư mục dự án:
+```bash
+chmod +x setup.sh && ./setup.sh
+```
+*(Script sẽ tự động: cài FFmpeg, Aria2, Python venv, cài toàn bộ thư viện và khởi động bot).*
+
+---
+
+## 💻 2. CÀI ĐẶT THỦ CÔNG TRÊN WINDOWS
 
 ### Bước 1: Mở PowerShell và clone dự án
 ```powershell
-cd C:\Users\Administrator\Downloads
 git clone https://github.com/mwuan216/MovieBot.git tele_movie
 cd tele_movie
 ```
@@ -32,14 +51,12 @@ python -m venv venv
 .\venv\Scripts\playwright install chromium
 ```
 
-*(Lưu ý: Trên Windows, repo đã tích hợp sẵn `ffmpeg.exe`, `ffprobe.exe` và `bin/aria2c.exe`, bạn không cần cài thêm gì ngoài).*
-
 ### Bước 3: Đăng nhập lần đầu & Chạy Bot
 Lần đầu chạy, Pyrogram sẽ yêu cầu nhập số điện thoại và mã OTP gửi qua Telegram để lưu session cho Userbot:
 ```powershell
 .\venv\Scripts\python main.py
 ```
-> Khi màn hình hiện `Dual-Engine Movie Vault is fully running!` là bot đã sẵn sàng hoạt động!
+*(Những lần sau chỉ cần click `run.bat` để chạy bot).*
 
 ### Bước 4 (Tùy chọn): Cài đặt chạy ngầm tự động 24/7 (Windows Service)
 Sử dụng công cụ NSSM:
