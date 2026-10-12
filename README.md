@@ -60,3 +60,4 @@ sudo systemctl daemon-reload && sudo systemctl enable --now moviebot
 ## 🔒 LƯU Ý BẢO MẬT
 * **File `*.session`**: Không chia sẻ ra ngoài vì chứa phiên đăng nhập tài khoản Telegram.
 * **File `cookies.txt`**: Gửi file trực tiếp vào bot nếu tải ở web yêu cầu đăng nhập.
+

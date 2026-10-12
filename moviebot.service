@@ -14,3 +14,4 @@ StandardError=append:/root/tele_movie/bot_stderr.log
 
 [Install]
 WantedBy=multi-user.target
+

@@ -1212,7 +1212,9 @@ def build_sniff_text_and_markup(task: dict) -> tuple[str, InlineKeyboardMarkup]:
         quality_sizes = s.get("quality_sizes") or {}
         s_size = s.get("file_size") or 0
 
-        lines.append(f"📹 <b>Luồng [{idx}]</b> (<code>{s['type']}</code>) — <code>{stream_file[:25]}</code>")
+        is_stream_audio = s.get("is_audio") or "audio" in s.get("type", "").lower()
+        stream_icon = "🎵" if is_stream_audio else "📹"
+        lines.append(f"{stream_icon} <b>Luồng [{idx}]</b> (<code>{s['type']}</code>) — <code>{stream_file[:25]}</code>")
 
         if qualities:
             q_badges = []
@@ -1239,7 +1241,12 @@ def build_sniff_text_and_markup(task: dict) -> tuple[str, InlineKeyboardMarkup]:
         if idx < len(streams):
             lines.append("")
 
-        if qualities and len(qualities) > 1:
+        if is_stream_audio:
+            # Giao diện tải riêng cho luồng âm thanh / MP3
+            inline_buttons.append([
+                InlineKeyboardButton(f"🎵 Tải Audio MP3 (Luồng [{idx}])", callback_data=f"dl_{idx}_mp3")
+            ])
+        elif qualities and len(qualities) > 1:
             stream_btn_row = [InlineKeyboardButton(f"🌟 L[{idx}] Gốc", callback_data=f"dl_{idx}_best")]
             for q in qualities:
                 stream_btn_row.append(InlineKeyboardButton(f"{q}", callback_data=f"dl_{idx}_{q}"))
@@ -1251,9 +1258,9 @@ def build_sniff_text_and_markup(task: dict) -> tuple[str, InlineKeyboardMarkup]:
                 InlineKeyboardButton(f"🎵 Tải MP3", callback_data=f"dl_{idx}_mp3")
             ])
 
-        # Nút chọn đoạn tải trực quan cho luồng này
+        # Nút chọn đoạn tải trực quan cho luồng này (áp dụng cho cả video và audio)
         inline_buttons.append([
-            InlineKeyboardButton(f"✂️ Chọn đoạn tải L[{idx}] (Tránh tải cả vid dài)", callback_data=f"cut_m_{idx}")
+            InlineKeyboardButton(f"✂️ Chọn đoạn tải L[{idx}]", callback_data=f"cut_m_{idx}")
         ])
 
     inline_buttons.append([
