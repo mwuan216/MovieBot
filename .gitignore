@@ -46,6 +46,12 @@ output/
 *.png
 *.webp
 
+# Large Binaries (>100MB blocked by GitHub)
+ffmpeg.exe
+ffprobe.exe
+*.exe
+bin/
+
 # IDEs & Editor configs
 .vscode/
 .idea/
