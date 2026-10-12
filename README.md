@@ -20,7 +20,7 @@ Dự án **MovieBot (Dual-Engine)** hỗ trợ chạy mượt mà trên cả **W
 ### Bước 1: Mở PowerShell và clone dự án
 ```powershell
 cd C:\Users\Administrator\Downloads
-git clone <URL_REPO_CUA_BAN> tele_movie
+git clone https://github.com/mwuan216/MovieBot.git tele_movie
 cd tele_movie
 ```
 
@@ -64,7 +64,7 @@ sudo apt install -y python3 python3-venv python3-pip git ffmpeg aria2
 
 ### Bước 2: Clone dự án
 ```bash
-git clone <URL_REPO_CUA_BAN> tele_movie
+git clone https://github.com/mwuan216/MovieBot.git tele_movie
 cd tele_movie
 ```
 
