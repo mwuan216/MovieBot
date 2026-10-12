@@ -37,7 +37,9 @@ for _cand in _chrome_candidates:
 if not CHROME_PATH:
     CHROME_PATH = shutil.which("google-chrome") or shutil.which("chromium") or shutil.which("chromium-browser")
 
-MEDIA_EXTENSIONS = ('.m3u8', '.mp4', '.mkv', '.webm')
+AUDIO_EXTENSIONS = ('.mp3', '.m4a', '.aac', '.flac', '.wav', '.ogg', '.opus', '.wma')
+VIDEO_EXTENSIONS = ('.m3u8', '.mp4', '.mkv', '.webm')
+MEDIA_EXTENSIONS = VIDEO_EXTENSIONS + AUDIO_EXTENSIONS
 BLOCKED_RESOURCE_TYPES = set()
 AD_DOMAINS = [
     "google-analytics", "doubleclick", "googletagservices", "googlesyndication",
@@ -159,7 +161,8 @@ def extract_direct_media(url: str):
     path = parsed.path.lower()
     for ext in MEDIA_EXTENSIONS:
         if path.endswith(ext):
-            filename = os.path.basename(parsed.path) or "Video_Direct"
+            is_audio = ext in AUDIO_EXTENSIONS
+            filename = os.path.basename(parsed.path) or ("Audio_Direct" if is_audio else "Video_Direct")
             clean_name = os.path.splitext(filename)[0]
             is_m3u8 = ".m3u8" in path
             qualities = []
@@ -184,14 +187,23 @@ def extract_direct_media(url: str):
             except Exception:
                 pass
 
+            if is_audio:
+                stream_type = f"Audio ({ext.upper().replace('.', '')})"
+            elif is_m3u8:
+                stream_type = "HLS (.m3u8)"
+            else:
+                stream_type = "MP4/Direct"
+
             return {
-                "title": clean_name or "Direct Stream",
+                "title": clean_name or ("Audio Direct" if is_audio else "Direct Stream"),
                 "thumbnail": "",
                 "duration": duration,
                 "file_size": file_size,
+                "is_audio_stream": is_audio,
                 "streams": [{
                     "url": url,
-                    "type": "HLS (.m3u8)" if is_m3u8 else "MP4/Direct",
+                    "type": stream_type,
+                    "is_audio": is_audio,
                     "referer": f"{parsed.scheme}://{parsed.netloc}/",
                     "origin": f"{parsed.scheme}://{parsed.netloc}",
                     "cookie": "",
@@ -877,9 +889,10 @@ async def sniff_video_streams(page_url: str, timeout_sec: int = 15) -> dict:
                 return
 
             is_m3u8 = '.m3u8' in path or 'mpegurl' in c_type
-            is_mp4 = path.endswith('.mp4') or 'video/mp4' in c_type or ('videoplayback' in path and 'video' in c_type)
+            is_mp4 = path.endswith(('.mp4', '.mkv', '.webm')) or 'video/' in c_type or ('videoplayback' in path and 'video' in c_type)
+            is_audio = any(path.endswith(a_ext) for a_ext in AUDIO_EXTENSIONS) or 'audio/' in c_type
 
-            if (is_m3u8 or is_mp4) and not any(ad in req_url.lower() for ad in AD_DOMAINS):
+            if (is_m3u8 or is_mp4 or is_audio) and not any(ad in req_url.lower() for ad in AD_DOMAINS):
                 seen_urls.add(req_url)
                 req_headers = response.request.headers
                 cl_header = response.headers.get("content-length")
@@ -900,9 +913,18 @@ async def sniff_video_streams(page_url: str, timeout_sec: int = 15) -> dict:
                     except Exception:
                         qualities, quality_sizes = [], {}
 
+                if is_audio:
+                    ext_name = os.path.splitext(path)[1].upper().replace('.', '') or "MP3"
+                    s_type = f"Audio ({ext_name})"
+                elif is_m3u8:
+                    s_type = "HLS (.m3u8)"
+                else:
+                    s_type = "MP4/Direct"
+
                 captured_streams.append({
                     "url": req_url,
-                    "type": "HLS (.m3u8)" if is_m3u8 else "MP4/Direct",
+                    "type": s_type,
+                    "is_audio": is_audio,
                     "referer": req_headers.get("referer", page_url),
                     "origin": req_headers.get("origin", page_origin),
                     "qualities": qualities,
@@ -937,7 +959,7 @@ async def sniff_video_streams(page_url: str, timeout_sec: int = 15) -> dict:
             except Exception:
                 pass
 
-            # Tự động kích hoạt phát video trong các frame và chờ bắt luồng
+            # Tự động kích hoạt phát video/audio trong các frame và chờ bắt luồng
             poll_interval = 1.0
             total_waited = 0.0
             max_wait = float(timeout_sec)
@@ -951,11 +973,12 @@ async def sniff_video_streams(page_url: str, timeout_sec: int = 15) -> dict:
                                 '.play-btn, .vjs-big-play-button, .jw-display-icon-container, ' +
                                 'button[aria-label="Play"], .plyr__control--overlaid, .art-state, ' +
                                 '.video-placeholder, #jsReadyPlay, .video-icon__play, .movieLoader, ' +
+                                '.audio-player, .mejs-playpause-button, button[class*="play"], ' +
                                 'main, .play-wrapper, [class*="play"], [id*="play"]'
                             );
                             playBtns.forEach(b => { try { b.click(); } catch(e) {} });
-                            const vids = document.querySelectorAll('video');
-                            vids.forEach(v => { v.muted = true; v.play().catch(() => {}); });
+                            const vids = document.querySelectorAll('video, audio');
+                            vids.forEach(v => { try { v.muted = true; v.play().catch(() => {}); } catch(e){} });
                         }""")
                     except Exception:
                         pass

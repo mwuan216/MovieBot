@@ -40,3 +40,4 @@ echo ""
 read -p "Nhấn [Enter] để bắt đầu chạy Bot..."
 
 ./venv/bin/python main.py
+

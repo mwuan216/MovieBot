@@ -11,3 +11,4 @@ if not exist "venv\Scripts\python.exe" (
 echo [*] Dang khoi dong MovieBot...
 call .\venv\Scripts\python.exe main.py
 pause
+
