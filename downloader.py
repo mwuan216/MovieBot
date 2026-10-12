@@ -237,6 +237,41 @@ def clean_and_tag_title(raw_title: str, source_url: str = "", quality: str = Non
     return final_title, hashtags_str
 
 
+def parse_time_to_seconds(val) -> float:
+    """
+    Chuyển đổi chuỗi thời gian sang giây (float).
+    Hỗ trợ các định dạng:
+    - HH:MM:SS (ví dụ '01:30:00' -> 5400.0)
+    - MM:SS (ví dụ '10:30' -> 630.0)
+    - Số giây (ví dụ '120' -> 120.0)
+    - Dạng ngắn (ví dụ '1h30m', '15m', '45s')
+    """
+    if val is None:
+        return None
+    val = str(val).strip()
+    if not val:
+        return None
+    if ':' in val:
+        parts = val.split(':')
+        try:
+            if len(parts) == 3:
+                return float(parts[0]) * 3600 + float(parts[1]) * 60 + float(parts[2])
+            elif len(parts) == 2:
+                return float(parts[0]) * 60 + float(parts[1])
+        except ValueError:
+            pass
+    match = re.match(r'^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$', val, re.IGNORECASE)
+    if match and any(match.groups()):
+        h = int(match.group(1) or 0)
+        m = int(match.group(2) or 0)
+        s = int(match.group(3) or 0)
+        return float(h * 3600 + m * 60 + s)
+    try:
+        return float(val)
+    except ValueError:
+        return None
+
+
 def trim_video(file_path: str, start_time: str, end_time: str) -> str:
     """
     Cắt đoạn video bằng FFmpeg stream copy (-c copy) cực nhanh không tốn CPU.
@@ -247,18 +282,30 @@ def trim_video(file_path: str, start_time: str, end_time: str) -> str:
     base_name = os.path.splitext(os.path.basename(file_path))[0]
     out_trimmed = os.path.join(base_dir, f"{base_name}_trimmed.mp4")
 
-    cmd = [
-        config.FFMPEG_PATH, "-y",
-        "-ss", str(start_time),
-        "-to", str(end_time),
-        "-i", file_path,
+    s_sec = parse_time_to_seconds(start_time)
+    e_sec = parse_time_to_seconds(end_time)
+
+    cmd = [config.FFMPEG_PATH, "-y"]
+    if s_sec is not None:
+        cmd.extend(["-ss", str(s_sec)])
+    else:
+        cmd.extend(["-ss", str(start_time)])
+
+    cmd.extend(["-i", file_path])
+
+    if s_sec is not None and e_sec is not None and e_sec > s_sec:
+        cmd.extend(["-t", str(e_sec - s_sec)])
+    elif end_time:
+        cmd.extend(["-to", str(end_time)])
+
+    cmd.extend([
         "-c", "copy",
         "-avoid_negative_ts", "make_zero",
         "-movflags", "+faststart",
         out_trimmed
-    ]
+    ])
     try:
-        res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+        res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
         if res.returncode == 0 and os.path.exists(out_trimmed) and os.path.getsize(out_trimmed) > 0:
             try:
                 os.remove(file_path)
@@ -268,6 +315,7 @@ def trim_video(file_path: str, start_time: str, end_time: str) -> str:
     except Exception:
         pass
     return file_path
+
 
 
 def convert_to_mp3(file_path: str) -> str:
@@ -465,6 +513,10 @@ def download_stream(stream_url: str, referer_url: str, origin_url: str = "", coo
     if cookie_str:
         headers['Cookie'] = cookie_str
 
+    start_sec = parse_time_to_seconds(trim_start) if trim_start else None
+    end_sec = parse_time_to_seconds(trim_end) if trim_end else None
+    has_range = bool(start_sec is not None and end_sec is not None and end_sec > start_sec)
+
     last_update_time = [0.0]
 
     def ytdl_hook(d):
@@ -490,8 +542,9 @@ def download_stream(stream_url: str, referer_url: str, origin_url: str = "", coo
             eta_str = format_time(d.get('eta'))
 
             bar = make_progress_bar(percent)
+            range_info = f"\n✂️ Đoạn tải: <code>{format_time(start_sec)} ➔ {format_time(end_sec)}</code>" if has_range else ""
             text = (
-                f"⬇️ <b>Đang tải video về máy chủ...</b>\n"
+                f"⬇️ <b>Đang tải {'phân đoạn ' if has_range else ''}video về máy chủ...</b>{range_info}\n"
                 f"<code>{bar}</code>\n"
                 f"📊 Đã tải: <code>{down_mb:.1f} MB</code> / <code>{tot_mb:.1f} MB</code>\n"
                 f"⚡ Tốc độ: <code>{speed_mb:.2f} MB/s</code> | ⏱ Còn lại: <code>{eta_str}</code>\n"
@@ -548,13 +601,30 @@ def download_stream(stream_url: str, referer_url: str, origin_url: str = "", coo
         'progress_hooks': [ytdl_hook],
     }
 
+    is_m3u8 = ".m3u8" in stream_url.lower()
+
+    # Lưu ý quan trọng: Với luồng HLS/m3u8 (.m3u8), KHÔNG dùng download_ranges từ xa vì:
+    # 1. yt-dlp sẽ ép dùng FFmpeg (FFmpegFD) thay vì HlsFD tải 12 luồng song song.
+    # 2. FFmpeg không hỗ trợ seek (-ss) từ xa trên các playlist M3U8 (AES-128 / token / header phân đoạn),
+    #    gây ra lỗi: "ffmpeg exited with code 3199971767" (AVERROR_INVALIDDATA).
+    # 3. Tải full tốc độ cao (12 luồng) rồi cắt cục bộ bằng trim_video (-c copy cực nhanh chỉ 1s) vừa nhanh vừa ổn định 100%.
+    if has_range and not is_m3u8:
+        ydl_opts['download_ranges'] = yt_dlp.utils.download_range_func([], [[start_sec, end_sec]])
+        ydl_opts['force_keyframes_at_cuts'] = False
+        ydl_opts['external_downloader_args'] = {
+            'ffmpeg_i': [
+                '-reconnect', '1',
+                '-reconnect_streamed', '1',
+                '-reconnect_delay_max', '5'
+            ]
+        }
+
     # Nạp cookies từ kho Cookie Vault nếu tồn tại
     if os.path.exists(cookies_path) and os.path.getsize(cookies_path) > 0:
         ydl_opts['cookiefile'] = cookies_path
 
     # Tăng tốc Aria2 phân đoạn (multi-connection) cho direct streams
-    is_m3u8 = ".m3u8" in stream_url.lower()
-    if os.path.exists(aria2_path) and not is_m3u8 and not is_audio_only:
+    if not has_range and os.path.exists(aria2_path) and not is_m3u8 and not is_audio_only:
         ydl_opts['external_downloader'] = {'default': aria2_path}
         ydl_opts['external_downloader_args'] = {
             'default': [
@@ -577,7 +647,21 @@ def download_stream(stream_url: str, referer_url: str, origin_url: str = "", coo
     except DownloadCancelledException:
         raise
     except Exception as e:
-        if "403" in str(e) or "Cloudflare" in str(e):
+        err_msg = str(e)
+        # Nếu cắt từ xa gặp lỗi (FFmpeg exit code 3199971767 hoặc tương đương), tự động fallback về tải full và cắt cục bộ
+        if has_range and ('download_ranges' in ydl_opts) and ("ffmpeg exited with code" in err_msg or "3199971767" in err_msg or "DownloadError" in type(e).__name__):
+            if progress_callback:
+                progress_callback("⚠️ <i>Cắt trực tiếp từ xa không tương thích với luồng này. Đang chuyển sang tải nhanh và cắt chuẩn...</i>")
+            ydl_opts.pop('download_ranges', None)
+            ydl_opts.pop('force_keyframes_at_cuts', None)
+            ydl_opts.pop('external_downloader_args', None)
+            if os.path.exists(aria2_path) and not is_m3u8 and not is_audio_only:
+                ydl_opts['external_downloader'] = {'default': aria2_path}
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                info = ydl.extract_info(stream_url, download=True)
+                title = info.get('title', output_name)
+                merged_file = ydl.prepare_filename(info)
+        elif "403" in err_msg or "Cloudflare" in err_msg:
             try:
                 from yt_dlp.networking.impersonate import ImpersonateTarget
                 ydl_opts['impersonate'] = ImpersonateTarget.from_str('chrome')
@@ -611,17 +695,24 @@ def download_stream(stream_url: str, referer_url: str, origin_url: str = "", coo
             progress_callback("🎵 <b>Đang chuyển đổi sang định dạng MP3 192k (FFmpeg)...</b>")
         merged_file = convert_to_mp3(merged_file)
     else:
+        # Cắt phân đoạn nếu có yêu cầu TRƯỚC KHI tối ưu MP4 để xử lý cực nhanh (chỉ xử lý đúng đoạn cần cắt)
+        if has_range and os.path.exists(merged_file):
+            actual_dur = get_media_duration(merged_file)
+            expected_dur = end_sec - start_sec
+            # Nếu thời lượng thực tế lớn hơn thời lượng mong muốn (ví dụ lệch trên 3 giây),
+            # tức là file được tải full hoặc chưa cắt, thực hiện cắt bằng trim_video (-c copy cực nhanh)
+            if actual_dur > expected_dur + 3:
+                if progress_callback:
+                    progress_callback(f"✂️ <b>Đang cắt phân đoạn {format_time(start_sec)} ➔ {format_time(end_sec)} (FFmpeg Copy)...</b>")
+                merged_file = trim_video(merged_file, str(start_sec), str(end_sec))
+        elif trim_start and trim_end and os.path.exists(merged_file):
+            merged_file = trim_video(merged_file, str(trim_start), str(trim_end))
+
         # Đảm bảo file đầu ra đạt chuẩn MP4 (H.264/AAC với faststart) để Telegram stream mượt mà
         merged_file = ensure_streamable_mp4(merged_file, progress_callback)
 
     if is_cancelled and is_cancelled():
         raise DownloadCancelledException("Quá trình tải đã bị hủy.")
-
-    # Cắt phân đoạn nếu có yêu cầu
-    if trim_start and trim_end:
-        if progress_callback:
-            progress_callback(f"✂️ <b>Đang cắt phân đoạn {trim_start} -> {trim_end} (FFmpeg)...</b>")
-        merged_file = trim_video(merged_file, trim_start, trim_end)
 
     if is_cancelled and is_cancelled():
         raise DownloadCancelledException("Quá trình tải đã bị hủy.")

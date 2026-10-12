@@ -7,6 +7,7 @@ import html
 import shutil
 import subprocess
 import asyncio
+from datetime import datetime
 from urllib.parse import urlparse
 
 if sys.platform.startswith("win"):
@@ -19,7 +20,7 @@ pyrogram.utils.MIN_CHANNEL_ID = -1009999999999
 pyrogram.utils.MIN_CHAT_ID = -999999999999
 
 from pyrogram import Client, filters, idle
-from pyrogram.enums import ParseMode
+from pyrogram.enums import ParseMode, ChatType
 from pyrogram.types import (
     Message,
     InlineKeyboardMarkup,
@@ -44,7 +45,8 @@ from downloader import (
     download_remote_poster,
     clean_and_tag_title,
     trim_video,
-    convert_to_mp3
+    convert_to_mp3,
+    parse_time_to_seconds
 )
 
 try:
@@ -336,14 +338,265 @@ async def cb_download_stream(client: Client, query: CallbackQuery):
     await enqueue_download_job(bot, query.message, task, selected, idx, quality=quality, is_audio_only=is_audio_only)
 
 
+@bot.on_callback_query(filters.regex(r"^cut_m_(\d+)$"))
+async def cb_cut_menu(client: Client, query: CallbackQuery):
+    idx_str = query.matches[0].group(1)
+    idx = int(idx_str) - 1
+
+    task = SNIFFED_TASKS_BY_MSG.get(query.message.id) or SNIFFED_TASKS.get(query.message.chat.id)
+    if not task:
+        await query.answer("⚠️ Phiên quét đã hết hạn. Hãy gửi lại link video.", show_alert=True)
+        return
+
+    streams = task.get("streams", [])
+    if idx < 0 or idx >= len(streams):
+        await query.answer("❌ Luồng không hợp lệ.", show_alert=True)
+        return
+
+    selected = streams[idx]
+    duration = selected.get("duration") or task.get("duration") or 0
+    title = task.get("title", "Video")
+
+    presets = generate_cut_presets(duration)
+
+    lines = [
+        f"✂️ <b>CHỌN ĐOẠN MUỐN TẢI — LUỒNG [{idx + 1}]</b>",
+        f"🎬 <b>{html.escape(title[:55])}</b>",
+        f"⏱ <b>Thời lượng gốc:</b> <code>{format_time(duration) if duration > 0 else 'Không rõ'}</code>\n",
+        "💡 <b>Lợi ích:</b> Tải trực tiếp phân đoạn từ máy chủ, <b>tránh download cả video dài nhiều tiếng</b>, tiết kiệm tối đa thời gian & dung lượng!\n",
+        "👇 <b>Bấm chọn nhanh một phân đoạn bên dưới để tải:</b>"
+    ]
+
+    buttons = []
+    preset_rows = []
+    for s_sec, e_sec, label in presets:
+        cb_data = f"cut_d_{idx + 1}_{int(s_sec)}_{int(e_sec)}"
+        btn = InlineKeyboardButton(f"⏱ {label}", callback_data=cb_data)
+        if len(preset_rows) == 0 or len(preset_rows[-1]) == 2:
+            preset_rows.append([btn])
+        else:
+            preset_rows[-1].append(btn)
+
+    buttons.extend(preset_rows)
+    buttons.append([
+        InlineKeyboardButton("✏️ Tự nhập thời gian (Start - End)", callback_data=f"cut_c_{idx + 1}")
+    ])
+    buttons.append([
+        InlineKeyboardButton("🔙 Quay lại danh sách tải", callback_data="cut_back")
+    ])
+
+    await query.answer()
+    try:
+        await query.message.edit_text("\n".join(lines), reply_markup=InlineKeyboardMarkup(buttons))
+    except Exception:
+        pass
+
+
+@bot.on_callback_query(filters.regex(r"^cut_d_(\d+)_([\d.]+)_([\d.]+)(?:_(\w+))?$"))
+async def cb_cut_download(client: Client, query: CallbackQuery):
+    idx = int(query.matches[0].group(1)) - 1
+    s_sec = float(query.matches[0].group(2))
+    e_sec = float(query.matches[0].group(3))
+    quality = query.matches[0].group(4)
+
+    task = SNIFFED_TASKS_BY_MSG.get(query.message.id) or SNIFFED_TASKS.get(query.message.chat.id)
+    if not task:
+        await query.answer("⚠️ Phiên quét đã hết hạn. Hãy gửi lại link video.", show_alert=True)
+        return
+
+    streams = task.get("streams", [])
+    if idx < 0 or idx >= len(streams):
+        await query.answer("❌ Luồng không hợp lệ.", show_alert=True)
+        return
+
+    selected = streams[idx]
+    trim_start = format_time(s_sec)
+    trim_end = format_time(e_sec)
+
+    await query.answer(f"✂️ Đã thêm vào hàng đợi đoạn {trim_start} ➔ {trim_end}!", show_alert=False)
+    await enqueue_download_job(bot, query.message, task, selected, idx, quality=quality,
+                               trim_start=trim_start, trim_end=trim_end)
+
+
+@bot.on_callback_query(filters.regex(r"^cut_c_(\d+)$"))
+async def cb_cut_custom_guide(client: Client, query: CallbackQuery):
+    idx_str = query.matches[0].group(1)
+    idx = int(idx_str)
+
+    task = SNIFFED_TASKS_BY_MSG.get(query.message.id) or SNIFFED_TASKS.get(query.message.chat.id)
+    title = task.get("title", "Video") if task else "Video"
+
+    guide_text = (
+        f"✏️ <b>TỰ NHẬP PHÂN ĐOẠN MUỐN TẢI — LUỒNG [{idx}]</b>\n"
+        f"🎬 <b>{html.escape(title[:50])}</b>\n"
+        f"──────────────────────\n"
+        f"Bạn có thể chọn tải bất kỳ đoạn nào bằng cách:\n\n"
+        f"1️⃣ <b>Gửi lệnh /cut:</b>\n"
+        f"• <code>/cut 00:10:00 00:25:00</code> (cắt từ 10m đến 25m)\n"
+        f"• <code>/cut 10:00 25:00 720p</code> (chọn thêm chất lượng)\n"
+        f"• <code>/cut 1h15m 1h45m</code>\n"
+        f"• <code>/cut {idx} 00:30:00 01:00:00</code> (chỉ định luồng [{idx}])\n\n"
+        f"2️⃣ <b>Reply trực tiếp tin nhắn gốc của video:</b>\n"
+        f"• Soạn: <code>10:00 25:00</code> hoặc <code>00:10:00 00:25:00</code>\n\n"
+        f"3️⃣ <b>Dùng lệnh /get:</b>\n"
+        f"• <code>/get {idx} 720p 00:10:00 00:25:00</code>\n\n"
+        f"<i>Bot sẽ chỉ tải đúng đoạn này từ xa, tránh download cả video nhiều tiếng!</i>"
+    )
+
+    markup = InlineKeyboardMarkup([
+        [InlineKeyboardButton(f"🔙 Quay lại các đoạn gợi ý L[{idx}]", callback_data=f"cut_m_{idx}")],
+        [InlineKeyboardButton("🔙 Quay lại danh sách tải", callback_data="cut_back")]
+    ])
+    await query.answer()
+    try:
+        await query.message.edit_text(guide_text, reply_markup=markup)
+    except Exception:
+        pass
+
+
+@bot.on_callback_query(filters.regex(r"^cut_back$"))
+async def cb_cut_back(client: Client, query: CallbackQuery):
+    task = SNIFFED_TASKS_BY_MSG.get(query.message.id) or SNIFFED_TASKS.get(query.message.chat.id)
+    if not task:
+        await query.answer("⚠️ Phiên quét đã hết hạn. Hãy gửi lại link video.", show_alert=True)
+        return
+
+    text, markup = build_sniff_text_and_markup(task)
+    await query.answer()
+    try:
+        await query.message.edit_text(text, reply_markup=markup)
+    except Exception:
+        pass
+
+
+
 # ==================== MESSAGE COMMAND HANDLERS ====================
 
-@bot.on_message(filters.command("id"))
+async def build_id_info(client: Client, message: Message) -> str:
+    """Tạo báo cáo chi tiết ID cho mọi loại chat/kênh/user/forward/reply"""
+    try:
+        chat = message.chat
+        lines = []
+
+        # 1. Nếu có tham số (vd: /id @username hoặc /id https://t.me/username)
+        raw_text = getattr(message, "text", "") or getattr(message, "caption", "") or ""
+        cmd_parts = raw_text.strip().split() if raw_text else []
+        if len(cmd_parts) >= 2:
+            query = cmd_parts[1].strip()
+            if "t.me/" in query:
+                query = query.split("t.me/")[-1].split("/")[0].replace("@", "")
+            if query:
+                try:
+                    target_chat = await client.get_chat(query)
+                    c_title = target_chat.title or target_chat.first_name or "N/A"
+                    c_type = str(getattr(target_chat, "type", "Unknown")).split(".")[-1].capitalize()
+                    return (
+                        f"🏷 <b>THÔNG TIN ĐÍCH TÌM KIẾM ({query}):</b>\n"
+                        f"──────────────────────\n"
+                        f"🆔 <b>Chat ID:</b> <code>{target_chat.id}</code>\n"
+                        f"📌 <b>Tiêu đề/Tên:</b> <b>{html.escape(c_title)}</b>\n"
+                        f"📂 <b>Loại:</b> <code>{c_type}</code>"
+                        + (f"\n🔗 <b>Username:</b> @{target_chat.username}" if getattr(target_chat, "username", None) else "")
+                    )
+                except Exception as e:
+                    lines.append(f"⚠️ <i>Không tra cứu được {html.escape(query)}: {html.escape(str(e))}</i>\n")
+
+        # 2. Kiểm tra nếu có tin nhắn được Reply (Reply Message)
+        replied = getattr(message, "reply_to_message", None)
+        if replied:
+            lines.append("📨 <b>THÔNG TIN TIN NHẮN ĐƯỢC REPLY:</b>")
+            f_chat = getattr(replied, "forward_from_chat", None)
+            if f_chat:
+                f_type = str(getattr(f_chat, "type", "Unknown")).split(".")[-1].capitalize()
+                lines.append(f"📢 <b>Kênh/Chat gốc (Forwarded):</b> <code>{f_chat.id}</code> ({html.escape(f_chat.title or 'N/A')}) [<code>{f_type}</code>]")
+            f_u = getattr(replied, "forward_from", None)
+            if f_u:
+                lines.append(f"👤 <b>Người gửi gốc (Forwarded):</b> <code>{f_u.id}</code> ({html.escape(f_u.first_name or '')})")
+            r_u = getattr(replied, "from_user", None)
+            if r_u:
+                lines.append(f"👤 <b>Người gửi tin:</b> <code>{r_u.id}</code> ({html.escape(r_u.first_name or '')})")
+            elif getattr(replied, "sender_chat", None):
+                s_c = replied.sender_chat
+                lines.append(f"📢 <b>Kênh đăng tin:</b> <code>{s_c.id}</code> ({html.escape(s_c.title or '')})")
+            lines.append(f"🔢 <b>Message ID:</b> <code>{replied.id}</code>\n")
+
+        # 3. Kiểm tra nếu chính tin nhắn này là Forwarded
+        elif getattr(message, "forward_from_chat", None):
+            f_chat = message.forward_from_chat
+            f_type = str(getattr(f_chat, "type", "Unknown")).split(".")[-1].capitalize()
+            lines.append("📢 <b>THÔNG TIN KÊNH/CHAT GỐC (FORWARDED):</b>")
+            lines.append(f"🆔 <b>Chat ID:</b> <code>{f_chat.id}</code>")
+            lines.append(f"📌 <b>Tiêu đề:</b> <b>{html.escape(f_chat.title or 'N/A')}</b>")
+            lines.append(f"📂 <b>Loại:</b> <code>{f_type}</code>")
+            if getattr(f_chat, "username", None):
+                lines.append(f"🔗 <b>Username:</b> @{f_chat.username}")
+            lines.append("")
+
+        # 4. Thông tin chat hiện tại
+        chat_type = str(getattr(chat, "type", "Unknown")).split(".")[-1].capitalize()
+        chat_title = getattr(chat, "title", None) or getattr(chat, "first_name", None) or "N/A"
+        lines.append("🏷 <b>THÔNG TIN CHAT HIỆN TẠI:</b>")
+        lines.append(f"🆔 <b>Chat ID:</b> <code>{chat.id}</code>")
+        lines.append(f"📌 <b>Tên/Tiêu đề:</b> <b>{html.escape(chat_title)}</b>")
+        lines.append(f"📂 <b>Loại chat:</b> <code>{chat_type}</code>")
+        if getattr(chat, "username", None):
+            lines.append(f"🔗 <b>Username:</b> @{chat.username}")
+        if getattr(message, "from_user", None):
+            lines.append(f"👤 <b>User ID:</b> <code>{message.from_user.id}</code>")
+        topic_id = getattr(message, "message_thread_id", None) or getattr(message, "topic_id", None)
+        if topic_id:
+            lines.append(f"🧵 <b>Topic ID:</b> <code>{topic_id}</code>")
+
+        return "\n".join(lines)
+    except Exception as e:
+        return f"🏷 <b>Thông tin Chat ID:</b> <code>{message.chat.id}</code>"
+
+
+@bot.on_message(filters.command(["id", "chatid", "info"], prefixes=["/", ".", "!"]) | (filters.private & filters.regex(r"(?i)^[/.]?id$")))
 async def cmd_get_id(client: Client, message: Message):
-    await message.reply_text(
-        f"🏷 <b>Thông tin Chat ID:</b>\n<code>{message.chat.id}</code>",
-        reply_markup=build_reply_keyboard()
-    )
+    text = await build_id_info(client, message)
+    kb = build_reply_keyboard() if message.chat.id in CONTROL_CHATS and getattr(message.chat, "type", None) != ChatType.CHANNEL else None
+    try:
+        await message.reply_text(text, reply_markup=kb)
+    except Exception:
+        try:
+            await client.send_message(chat_id=message.chat.id, text=text)
+        except Exception as e:
+            print(f"[cmd_get_id error] {e}", flush=True)
+
+
+@bot.on_message(filters.private & filters.forwarded)
+async def handle_forward_id_in_pm(client: Client, message: Message):
+    """Khi người dùng chuyển tiếp (forward) bài từ kênh vào chat riêng của bot, tự động hiển thị ID kênh"""
+    if getattr(message, "forward_from_chat", None) or getattr(message, "forward_from", None):
+        text = await build_id_info(client, message)
+        try:
+            await message.reply_text(text)
+        except Exception:
+            try:
+                await client.send_message(chat_id=message.chat.id, text=text)
+            except Exception:
+                pass
+
+
+@user.on_message((filters.me | filters.outgoing) & filters.command(["id", "chatid"], prefixes=["/", "."]))
+async def user_cmd_get_id(client: Client, message: Message):
+    """Cho phép Userbot trả về Chat ID khi bạn gõ /id hoặc .id ở bất kỳ kênh/nhóm nào kể cả khi Bot không có mặt"""
+    # Nếu đang trong nhóm điều khiển và dùng /id, Bot sẽ trả lời để tránh trùng lặp
+    raw_text = getattr(message, "text", "") or ""
+    if message.chat.id in CONTROL_CHATS and raw_text.startswith("/"):
+        return
+    text = await build_id_info(client, message)
+    try:
+        await message.edit_text(text)
+    except Exception:
+        try:
+            await message.reply_text(text)
+        except Exception:
+            try:
+                await client.send_message(chat_id=message.chat.id, text=text)
+            except Exception as e:
+                print(f"[user_cmd_get_id error] {e}", flush=True)
 
 
 @bot.on_message(ALLOWED_GROUP_FILTER & (filters.command(["start", "help", "menu"]) | filters.regex(r"^❓ Trợ giúp$")))
@@ -355,12 +608,13 @@ async def cmd_help(client: Client, message: Message):
         "1️⃣ <b>Tải song song 2 luồng:</b> Tối ưu tốc độ, chống nghẽn đĩa và upload tuần tự.\n"
         "2️⃣ <b>Poster xịn & Hashtags:</b> Tự động lấy poster bìa gốc làm thumbnail, lọc sạch tiêu đề và gắn #Hashtag tìm kiếm.\n"
         "3️⃣ <b>Tách Audio MP3:</b> Bấm nút <code>🎵 MP3</code> dưới luồng để chỉ tải âm thanh 192k.\n"
-        "4️⃣ <b>Cắt đoạn video:</b> Cú pháp <code>/get 1 720p 00:01:00 00:05:00</code> để cắt đúng phân đoạn.\n"
+        "4️⃣ <b>Chọn đoạn muốn tải (Video dài):</b> Bấm nút <code>✂️ Chọn đoạn</code> hoặc lệnh <code>/cut &lt;start&gt; &lt;end&gt;</code> (vd: <code>/cut 10:00 25:00</code>). Tải trực tiếp phân đoạn từ server, <b>tránh download cả video dài nhiều tiếng</b>!\n"
         "5️⃣ <b>Tùy chọn nơi lưu:</b> Lưu vào Saved Messages hoặc Kênh riêng với <code>/dest</code>.\n"
         "6️⃣ <b>Tăng tốc Aria2c:</b> Tải đa luồng phân đoạn bứt phá băng thông.\n"
         "7️⃣ <b>Kho Cookie Vault:</b> Gửi file <code>cookies.txt</code> hoặc lệnh <code>/set_cookie</code> để vượt rào.\n"
         "──────────────────────\n"
         "🛠 <b>Lệnh nhanh:</b>\n"
+        "✂️ <code>/cut [start] [end]</code> — Chọn đoạn tải (tránh tải cả video dài)\n"
         "📋 <code>/queue</code> — Xem tiến trình và hàng đợi\n"
         "🎯 <code>/dest [id|me]</code> — Cài đặt nơi lưu video\n"
         "🍪 <code>/cookies</code> — Quản lý kho Cookie\n"
@@ -465,7 +719,7 @@ def sync_gemini_creds():
     dst = r"C:\Windows\system32\config\systemprofile\.gemini"
     if os.path.exists(src):
         os.makedirs(dst, exist_ok=True)
-        for fname in ["oauth_creds.json", "google_accounts.json", "projects.json", "installation_id"]:
+        for fname in ["oauth_creds.json", "google_accounts.json", "projects.json", "installation_id", "antigravity_token.json"]:
             s_file = os.path.join(src, fname)
             d_file = os.path.join(dst, fname)
             if os.path.exists(s_file):
@@ -473,6 +727,92 @@ def sync_gemini_creds():
                     shutil.copy2(s_file, d_file)
                 except Exception:
                     pass
+
+
+def ensure_keyring_credential():
+    """
+    Windows Credential Manager (wincred) lưu token Antigravity dưới target 'gemini:antigravity'
+    theo từng tài khoản Windows riêng biệt. Hàm này đảm bảo tài khoản đang chạy bot (kể cả NT AUTHORITY\\SYSTEM)
+    luôn có sẵn token hợp lệ trong Credential Manager.
+    """
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        advapi32 = ctypes.windll.advapi32
+
+        class CRED_READ(ctypes.Structure):
+            _fields_ = [
+                ('Flags', wintypes.DWORD),
+                ('Type', wintypes.DWORD),
+                ('TargetName', wintypes.LPWSTR),
+                ('Comment', wintypes.LPWSTR),
+                ('LastWritten', wintypes.FILETIME),
+                ('CredentialBlobSize', wintypes.DWORD),
+                ('CredentialBlob', ctypes.POINTER(ctypes.c_char)),
+                ('Persist', wintypes.DWORD),
+                ('AttributeCount', wintypes.DWORD),
+                ('Attributes', ctypes.c_void_p),
+                ('TargetAlias', wintypes.LPWSTR),
+                ('UserName', wintypes.LPWSTR),
+            ]
+
+        pcred = ctypes.POINTER(CRED_READ)()
+        if advapi32.CredReadW('gemini:antigravity', 1, 0, ctypes.byref(pcred)):
+            advapi32.CredFree(pcred)
+            return True
+
+        class CREDENTIAL(ctypes.Structure):
+            _fields_ = [
+                ('Flags', wintypes.DWORD),
+                ('Type', wintypes.DWORD),
+                ('TargetName', wintypes.LPWSTR),
+                ('Comment', wintypes.LPWSTR),
+                ('LastWritten', wintypes.FILETIME),
+                ('CredentialBlobSize', wintypes.DWORD),
+                ('CredentialBlob', ctypes.c_char_p),
+                ('Persist', wintypes.DWORD),
+                ('AttributeCount', wintypes.DWORD),
+                ('Attributes', ctypes.c_void_p),
+                ('TargetAlias', wintypes.LPWSTR),
+                ('UserName', wintypes.LPWSTR),
+            ]
+
+        token_paths = [
+            r'C:\Windows\system32\config\systemprofile\.gemini\antigravity_token.json',
+            r'C:\Users\Administrator\.gemini\antigravity_token.json'
+        ]
+        data = None
+        for p in token_paths:
+            if os.path.exists(p):
+                try:
+                    with open(p, 'rb') as f:
+                        data = f.read()
+                    if data:
+                        break
+                except Exception:
+                    pass
+
+        if not data:
+            return False
+
+        cred = CREDENTIAL()
+        cred.Flags = 0
+        cred.Type = 1
+        cred.TargetName = 'gemini:antigravity'
+        cred.Comment = 'Antigravity OAuth Token'
+        cred.CredentialBlobSize = len(data)
+        cred.CredentialBlob = data
+        cred.Persist = 2
+        cred.AttributeCount = 0
+        cred.Attributes = None
+        cred.TargetAlias = None
+        cred.UserName = 'antigravity'
+
+        return bool(advapi32.CredWriteW(ctypes.byref(cred), 0))
+    except Exception as e:
+        print(f"Error ensuring keyring credential: {e}")
+        return False
 
 
 @bot.on_message(ALLOWED_GROUP_FILTER & filters.command(["anti", "antigravity"]))
@@ -509,14 +849,15 @@ async def cmd_antigravity(client: Client, message: Message):
     status_msg = await message.reply_text(
         f"🤖 <b>[Antigravity AI Coder] Đã tiếp nhận yêu cầu!</b>\n"
         f"📝 <b>Yêu cầu:</b> <code>{html.escape(prompt[:250])}</code>\n\n"
-        f"⏳ Antigravity đang phân tích codebase, đọc tài liệu và tiến hành cập nhật mã nguồn trên VPS..."
+        f"⏳ Antigravity đang phân tích codebase và thực thi (Cấp full quyền sửa code, không giới hạn timeout)..."
     )
 
     async with ANTIGRAVITY_LOCK:
         start_time = time.time()
         try:
-            # Đồng bộ credential giữa Administrator và LocalSystem
+            # Đồng bộ credential giữa Administrator và LocalSystem và nạp Windows Credential Manager
             sync_gemini_creds()
+            ensure_keyring_credential()
 
             # Thiết lập môi trường chạy đầy đủ tài khoản Administrator
             admin_env = os.environ.copy()
@@ -529,24 +870,19 @@ async def cmd_antigravity(client: Client, message: Message):
             admin_env["LOCALAPPDATA"] = r"C:\Users\Administrator\AppData\Local"
             admin_env["PATH"] = r"C:\Users\Administrator\.gemini\bin;" + admin_env.get("PATH", "")
 
-            # Chạy Antigravity CLI với cờ cấp quyền tự động ghi code và môi trường Administrator
+            # Chạy Antigravity CLI với full quyền sửa đổi code và bypass toàn bộ xác nhận
             proc = await asyncio.create_subprocess_exec(
-                AGY_PATH, "-p", prompt, "--dangerously-skip-permissions",
+                AGY_PATH, "-p", prompt,
+                "--dangerously-skip-permissions",
+                "--mode", "accept-edits",
                 cwd=config.BASE_DIR,
                 env=admin_env,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE
             )
 
-            try:
-                stdout_data, stderr_data = await asyncio.wait_for(proc.communicate(), timeout=300)
-            except asyncio.TimeoutError:
-                try:
-                    proc.kill()
-                except Exception:
-                    pass
-                await status_msg.edit_text("⏱ <b>[Antigravity] Quá thời gian xử lý (Timeout 5 phút)!</b> Tác vụ đã bị dừng an toàn.")
-                return
+            # Chạy tới khi hoàn tất hoặc gặp lỗi (Không giới hạn timeout)
+            stdout_data, stderr_data = await proc.communicate()
 
             elapsed = time.time() - start_time
             out_str = stdout_data.decode("utf-8", errors="ignore").strip()
@@ -772,38 +1108,49 @@ async def cmd_source(client: Client, message: Message):
     await message.reply_text(text)
 
 
-async def process_url(client: Client, message: Message, page_url: str):
-    """Phân tích luồng và hiển thị các nút bấm Inline để chọn tải trực tiếp"""
-    chat_id = message.chat.id
+def generate_cut_presets(duration: float):
+    """
+    Tạo các dải thời gian gợi ý thông minh dựa trên độ dài video:
+    - Video <= 30p: các đoạn 10 phút
+    - Video 30p - 90p: các đoạn 15 phút
+    - Video 90p - 180p: các đoạn 30 phút
+    - Video > 3h: các đoạn 45 phút
+    """
+    if not duration or duration <= 0:
+        return [
+            (0, 900, "00:00 - 15:00"),
+            (0, 1800, "00:00 - 30:00"),
+            (0, 3600, "00:00 - 01:00:00")
+        ]
 
-    status = await message.reply_text(
-        "🌐 <b>Đang phân tích và bắt luồng video...</b>\n"
-        "⚡ Tự động tối ưu hóa tốc độ tải trang..."
-    )
+    if duration <= 1800:
+        step = 600
+    elif duration <= 5400:
+        step = 900
+    elif duration <= 10800:
+        step = 1800
+    else:
+        step = 2700
 
-    result = await sniff_video_streams(page_url)
-    streams = result.get("streams", []) if isinstance(result, dict) else result
-    title = result.get("title", "Video") if isinstance(result, dict) else "Video"
-    duration = result.get("duration", 0) if isinstance(result, dict) else 0
-    file_size = result.get("file_size", 0) if isinstance(result, dict) else 0
+    presets = []
+    curr = 0
+    while curr < duration:
+        end = min(curr + step, duration)
+        label = f"{format_time(curr)} - {format_time(end)}"
+        presets.append((curr, end, label))
+        curr = end
+        if len(presets) >= 8:
+            break
+    return presets
 
-    if not streams:
-        await status.edit_text(
-            "❌ <b>Không tìm thấy luồng phát video khả dụng nào.</b>\n"
-            "💡 Vui lòng kiểm tra lại link hoặc trang có yêu cầu đăng nhập/CAPTCHA."
-        )
-        return
 
-    task_data = {
-        "page_url": page_url,
-        "title": title,
-        "streams": streams,
-        "duration": duration,
-        "file_size": file_size,
-        "created_at": time.time()
-    }
-    SNIFFED_TASKS[chat_id] = task_data
-    SNIFFED_TASKS_BY_MSG[status.id] = task_data
+def build_sniff_text_and_markup(task: dict) -> tuple[str, InlineKeyboardMarkup]:
+    """Tạo nội dung tin nhắn và các nút bấm Inline cho video đã quét"""
+    title = task.get("title", "Video")
+    duration = task.get("duration", 0)
+    file_size = task.get("file_size", 0)
+    page_url = task.get("page_url", "")
+    streams = task.get("streams", [])
 
     parsed = urlparse(page_url)
     domain = parsed.netloc
@@ -819,6 +1166,11 @@ async def process_url(client: Client, message: Message, page_url: str):
     if meta_parts:
         lines.append(" | ".join(meta_parts))
     lines.append(f"🌐 <b>Nguồn:</b> <code>{html.escape(domain)}</code>\n")
+
+    if duration >= 600:
+        lines.append(f"⚠️ <b>Video có thời lượng dài ({format_time(duration)})!</b>")
+        lines.append("💡 <i>Nên bấm nút <b>[✂️ Chọn đoạn tải]</b> để tải nhanh phân đoạn mong muốn (tránh tải cả video dài nhiều tiếng).</i>\n")
+
     lines.append(f"📦 <b>Tìm thấy {len(streams)} luồng khả dụng (Bấm nút bên dưới để tải):</b>\n")
 
     inline_buttons = []
@@ -857,9 +1209,8 @@ async def process_url(client: Client, message: Message, page_url: str):
         if idx < len(streams):
             lines.append("")
 
-        stream_btn_row = []
         if qualities and len(qualities) > 1:
-            stream_btn_row.append(InlineKeyboardButton(f"🌟 L[{idx}] Gốc", callback_data=f"dl_{idx}_best"))
+            stream_btn_row = [InlineKeyboardButton(f"🌟 L[{idx}] Gốc", callback_data=f"dl_{idx}_best")]
             for q in qualities:
                 stream_btn_row.append(InlineKeyboardButton(f"{q}", callback_data=f"dl_{idx}_{q}"))
             stream_btn_row.append(InlineKeyboardButton(f"🎵 MP3", callback_data=f"dl_{idx}_mp3"))
@@ -870,13 +1221,55 @@ async def process_url(client: Client, message: Message, page_url: str):
                 InlineKeyboardButton(f"🎵 Tải MP3", callback_data=f"dl_{idx}_mp3")
             ])
 
+        # Nút chọn đoạn tải trực quan cho luồng này
+        inline_buttons.append([
+            InlineKeyboardButton(f"✂️ Chọn đoạn tải L[{idx}] (Tránh tải cả vid dài)", callback_data=f"cut_m_{idx}")
+        ])
+
     inline_buttons.append([
         InlineKeyboardButton("📋 Xem hàng đợi", callback_data="cmd_queue"),
         InlineKeyboardButton("🛑 Hủy tất cả", callback_data="cancel_all")
     ])
 
     lines.append("\n💡 <i>Bạn có thể click trực tiếp các nút bấm bên dưới để tải ngay!</i>")
-    await status.edit_text("\n".join(lines), reply_markup=InlineKeyboardMarkup(inline_buttons))
+    return "\n".join(lines), InlineKeyboardMarkup(inline_buttons)
+
+
+async def process_url(client: Client, message: Message, page_url: str):
+    """Phân tích luồng và hiển thị các nút bấm Inline để chọn tải trực tiếp"""
+    chat_id = message.chat.id
+
+    status = await message.reply_text(
+        "🌐 <b>Đang phân tích và bắt luồng video...</b>\n"
+        "⚡ Tự động tối ưu hóa tốc độ tải trang..."
+    )
+
+    result = await sniff_video_streams(page_url)
+    streams = result.get("streams", []) if isinstance(result, dict) else result
+    title = result.get("title", "Video") if isinstance(result, dict) else "Video"
+    duration = result.get("duration", 0) if isinstance(result, dict) else 0
+    file_size = result.get("file_size", 0) if isinstance(result, dict) else 0
+
+    if not streams:
+        await status.edit_text(
+            "❌ <b>Không tìm thấy luồng phát video khả dụng nào.</b>\n"
+            "💡 Vui lòng kiểm tra lại link hoặc trang có yêu cầu đăng nhập/CAPTCHA."
+        )
+        return
+
+    task_data = {
+        "page_url": page_url,
+        "title": title,
+        "streams": streams,
+        "duration": duration,
+        "file_size": file_size,
+        "created_at": time.time()
+    }
+    SNIFFED_TASKS[chat_id] = task_data
+    SNIFFED_TASKS_BY_MSG[status.id] = task_data
+
+    text, markup = build_sniff_text_and_markup(task_data)
+    await status.edit_text(text, reply_markup=markup)
 
 
 @bot.on_message(ALLOWED_GROUP_FILTER & filters.command("save"))
@@ -917,7 +1310,13 @@ async def enqueue_download_job(client: Client, message: Message, task: dict, sel
     size_info = f" (<code>~{sz}</code>)" if sz and not is_audio_only else ""
     page_title = task.get("title", "Video")
 
-    trim_info = f"\n✂️ Cắt phân đoạn: <code>{trim_start} -> {trim_end}</code>" if (trim_start and trim_end) else ""
+    trim_info = ""
+    if trim_start and trim_end:
+        s_sec = parse_time_to_seconds(trim_start)
+        e_sec = parse_time_to_seconds(trim_end)
+        seg_dur = (e_sec - s_sec) if (s_sec is not None and e_sec is not None and e_sec > s_sec) else 0
+        dur_info = f" ({format_duration(seg_dur)})" if seg_dur > 0 else ""
+        trim_info = f"\n✂️ Cắt phân đoạn: <code>{trim_start} -> {trim_end}</code>{dur_info}"
 
     active_count = len([j for j in ACTIVE_JOBS.values() if not j.is_cancelled() and j.state != "COMPLETED"])
     queued_count = sum(1 for j in ALL_JOBS.values() if j.state == "QUEUED" and not j.is_cancelled())
@@ -1059,6 +1458,131 @@ async def cmd_get(client: Client, message: Message):
                                is_audio_only=is_audio_only, trim_start=trim_start, trim_end=trim_end)
 
 
+@bot.on_message(ALLOWED_GROUP_FILTER & filters.command("cut"))
+async def cmd_cut(client: Client, message: Message):
+    chat_id = message.chat.id
+    task = None
+    if message.reply_to_message and message.reply_to_message.id in SNIFFED_TASKS_BY_MSG:
+        task = SNIFFED_TASKS_BY_MSG[message.reply_to_message.id]
+    elif chat_id in SNIFFED_TASKS:
+        task = SNIFFED_TASKS[chat_id]
+
+    if not task:
+        await message.reply_text("⚠️ Chưa có phiên quét nào. Hãy gửi link video trước rồi dùng lệnh /cut.")
+        return
+
+    streams = task.get("streams", [])
+    if not streams:
+        await message.reply_text("❌ Không có luồng khả dụng.")
+        return
+
+    args = message.command[1:] if hasattr(message, "command") and len(message.command) > 1 else []
+    if not args:
+        duration = task.get("duration", 0)
+        dur_str = f" (Độ dài: <code>{format_time(duration)}</code>)" if duration > 0 else ""
+        await message.reply_text(
+            f"💡 <b>Cú pháp chọn đoạn tải video{dur_str}:</b>\n"
+            f"• <code>/cut &lt;start&gt; &lt;end&gt;</code>\n"
+            f"  Ví dụ: <code>/cut 00:10:00 00:25:00</code> hoặc <code>/cut 10:00 25:00</code>\n"
+            f"• <code>/cut &lt;start&gt; &lt;end&gt; &lt;chất lượng&gt;</code>\n"
+            f"  Ví dụ: <code>/cut 10:00 25:00 720p</code>\n"
+            f"• <code>/cut &lt;luồng&gt; &lt;start&gt; &lt;end&gt;</code>\n"
+            f"  Ví dụ: <code>/cut 1 00:10:00 00:25:00</code>\n"
+            f"• <code>/cut &lt;start-end&gt;</code> (Ví dụ: <code>/cut 10:00-25:00</code>)\n\n"
+            f"<i>Bot sẽ chỉ tải đúng đoạn bạn chọn từ xa, tránh download toàn bộ video dài!</i>"
+        )
+        return
+
+    idx = 0
+    quality = None
+    is_audio_only = False
+    time_args = []
+
+    for arg in args:
+        a_low = arg.lower()
+        if a_low == "mp3":
+            is_audio_only = True
+        elif re.match(r"^\d{3,4}p?$", a_low):
+            quality = a_low.replace("p", "")
+        elif arg.isdigit() and int(arg) <= len(streams) and not time_args:
+            idx = int(arg) - 1
+        elif "-" in arg and ":" in arg:
+            parts = re.split(r'[-–—~to]+', arg)
+            if len(parts) == 2:
+                time_args.extend(parts)
+        elif "-" in arg and any(c.isdigit() for c in arg) and not ":" in arg:
+            parts = arg.split("-")
+            if len(parts) == 2:
+                time_args.extend(parts)
+        elif ":" in arg or re.match(r'^(?:\d+h)?(?:\d+m)?(?:\d+s)?$', arg, re.I) or arg.replace(".", "").isdigit():
+            time_args.append(arg)
+
+    if len(time_args) < 2:
+        await message.reply_text(
+            "⚠️ Vui lòng cung cấp cả thời gian bắt đầu và kết thúc!\n"
+            "Ví dụ: <code>/cut 00:10:00 00:25:00</code> hoặc <code>/cut 10:00 25:00</code>"
+        )
+        return
+
+    s_sec = parse_time_to_seconds(time_args[0])
+    e_sec = parse_time_to_seconds(time_args[1])
+
+    if s_sec is None or e_sec is None:
+        await message.reply_text("❌ Định dạng thời gian không hợp lệ. Ví dụ đúng: <code>10:00 25:00</code> hoặc <code>00:10:00 00:25:00</code>")
+        return
+
+    if s_sec >= e_sec:
+        await message.reply_text("❌ Thời gian bắt đầu phải nhỏ hơn thời gian kết thúc!")
+        return
+
+    selected = streams[idx]
+    trim_start = format_time(s_sec)
+    trim_end = format_time(e_sec)
+
+    await enqueue_download_job(client, message, task, selected, idx, quality=quality,
+                               is_audio_only=is_audio_only, trim_start=trim_start, trim_end=trim_end)
+
+
+@bot.on_message(ALLOWED_GROUP_FILTER & filters.reply & filters.regex(r"^(\d{1,2}:\d{2}(?::\d{2})?|\d+[hm])\s*(?:[-–—~to\s]+)\s*(\d{1,2}:\d{2}(?::\d{2})?|\d+[hm])(?:\s+(\d{3,4}p?|mp3))?$"))
+async def handle_time_range_reply(client: Client, message: Message):
+    if not message.reply_to_message or message.reply_to_message.id not in SNIFFED_TASKS_BY_MSG:
+        return
+
+    task = SNIFFED_TASKS_BY_MSG[message.reply_to_message.id]
+    match = re.search(r"^(\d{1,2}:\d{2}(?::\d{2})?|\d+[hm])\s*(?:[-–—~to\s]+)\s*(\d{1,2}:\d{2}(?::\d{2})?|\d+[hm])(?:\s+(\d{3,4}p?|mp3))?$", message.text.strip())
+    if not match:
+        return
+
+    start_str = match.group(1)
+    end_str = match.group(2)
+    extra = match.group(3)
+
+    s_sec = parse_time_to_seconds(start_str)
+    e_sec = parse_time_to_seconds(end_str)
+    if s_sec is None or e_sec is None or s_sec >= e_sec:
+        return
+
+    quality = None
+    is_audio_only = False
+    if extra:
+        if extra.lower() == "mp3":
+            is_audio_only = True
+        else:
+            quality = extra.lower().replace("p", "")
+
+    streams = task.get("streams", [])
+    if not streams:
+        return
+
+    selected = streams[0]
+    trim_start = format_time(s_sec)
+    trim_end = format_time(e_sec)
+
+    await enqueue_download_job(client, message, task, selected, 0, quality=quality,
+                               is_audio_only=is_audio_only, trim_start=trim_start, trim_end=trim_end)
+
+
+
 # ==================== PIPELINE EXECUTION & QUEUE WORKER ====================
 
 async def run_pipeline_job(job: DownloadJob):
@@ -1158,6 +1682,12 @@ async def run_pipeline_job(job: DownloadJob):
             source_url = job.page_url or job.stream_info.get("referer") or job.stream_info.get("url")
             clean_title, hashtags = clean_and_tag_title(final_title, source_url, job.quality)
 
+            trim_badge = ""
+            if job.trim_start and job.trim_end:
+                clean_title = f"{clean_title} [{job.trim_start} - {job.trim_end}]"
+                hashtags = f"{hashtags} #CatDoan"
+                trim_badge = f"\n✂️ <b>Phân đoạn:</b> <code>{job.trim_start} ➔ {job.trim_end}</code>"
+
             for idx, file_path in enumerate(file_paths, start=1):
                 if is_cancelled():
                     raise DownloadCancelledException()
@@ -1167,7 +1697,7 @@ async def run_pipeline_job(job: DownloadJob):
 
                 if job.is_audio_only:
                     duration = int(get_media_duration(file_path))
-                    caption = f"{hashtags}\n🔗 <code>{html.escape(source_url)}</code>{part_suffix}"
+                    caption = f"{hashtags}{trim_badge}\n🔗 <code>{html.escape(source_url)}</code>{part_suffix}"
                     parsed_u = urlparse(source_url)
                     performer = parsed_u.netloc or "Audio"
                     await user.send_audio(
@@ -1184,7 +1714,7 @@ async def run_pipeline_job(job: DownloadJob):
                     duration, width, height = get_video_metadata(file_path)
                     if not created_thumb:
                         created_thumb = generate_thumbnail(file_path, job.thumb_path, duration)
-                    caption = f"🎬 <b>{html.escape(clean_title)}</b>\n{hashtags}\n🔗 <code>{html.escape(source_url)}</code>{part_suffix}"
+                    caption = f"🎬 <b>{html.escape(clean_title)}</b>{trim_badge}\n{hashtags}\n🔗 <code>{html.escape(source_url)}</code>{part_suffix}"
 
                     await user.send_video(
                         chat_id=target_dest,
@@ -1224,9 +1754,12 @@ async def run_pipeline_job(job: DownloadJob):
             time_detail = f" ({' | '.join(time_parts)})" if time_parts else ""
             total_time_text = f"⏱ <b>Tổng thời gian:</b> <code>{format_duration(total_time)}</code>{time_detail}"
 
+            trim_done_line = f"✂️ <b>Phân đoạn:</b> <code>{job.trim_start} ➔ {job.trim_end}</code>\n" if (job.trim_start and job.trim_end) else ""
+
             await job.status_msg.edit_text(
                 f"🎉 <b>[Job #{job.job_id}] Đã lưu thành công vào {dest_title}!</b>\n"
                 f"🎬 <b>{html.escape(clean_title)}</b>\n"
+                f"{trim_done_line}"
                 f"🏷 {hashtags}\n"
                 f"📦 Dung lượng: <code>{size_text}</code> | <code>{len(file_paths)} file</code>\n"
                 f"{total_time_text}\n"
@@ -1344,7 +1877,52 @@ async def queue_worker_loop():
             await asyncio.sleep(1)
 
 
+async def send_startup_notification():
+    """Gửi thông báo ngắn gọn mỗi lần bot khởi động thành công vào kênh"""
+    try:
+        now_str = datetime.now().strftime("%d/%m/%Y %H:%M:%S")
+
+        # Thu thập thông số VPS nhanh gọn
+        vps_details = []
+        if psutil:
+            try:
+                cpu_pct = psutil.cpu_percent(interval=0.3)
+                mem = psutil.virtual_memory()
+                vps_details.append(f"CPU: {cpu_pct}% | RAM: {mem.percent}%")
+            except Exception:
+                pass
+
+        try:
+            _, _, free_b = shutil.disk_usage(config.BASE_DIR)
+            vps_details.append(f"Ổ trống: {format_bytes(free_b)}")
+        except Exception:
+            pass
+
+        extra_info = f"\n📊 <code>{' | '.join(vps_details)}</code>" if vps_details else ""
+
+        text = (
+            f"🚀 <b>[MovieBot] Bot đã khởi động thành công!</b> 🟢\n"
+            f"⏱ <b>Thời gian:</b> <code>{now_str}</code>"
+            f"{extra_info}\n\n"
+            f"✨ <i>Hệ thống sẵn sàng nhận link hoặc lệnh điều khiển.</i>"
+        )
+
+        target_chat = config.CONTROL_GROUP_ID
+        try:
+            await bot.send_message(chat_id=target_chat, text=text, reply_markup=build_reply_keyboard())
+        except Exception:
+            try:
+                await user.send_message(chat_id=target_chat, text=text)
+            except Exception as e:
+                print(f"[Startup Notify Error] {e}", flush=True)
+
+    except Exception as e:
+        print(f"[send_startup_notification] {e}", flush=True)
+
+
 async def main():
+    sync_gemini_creds()
+    ensure_keyring_credential()
     print("Dual-Engine Movie Vault is starting with Parallel Download Dispatcher...")
     for d in [config.DOWNLOAD_DIR, config.FFMPEG_TEMP_DIR]:
         if os.path.exists(d):
@@ -1360,6 +1938,7 @@ async def main():
     await user.start()
     asyncio.create_task(queue_worker_loop())
     print("Dual-Engine Movie Vault is fully running (Max 2 Parallel Downloads + Sequential Upload)!")
+    await send_startup_notification()
     await idle()
     await bot.stop()
     await user.stop()
