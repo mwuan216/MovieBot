@@ -10,16 +10,97 @@ import asyncio
 from datetime import datetime
 from urllib.parse import urlparse
 
+from collections import deque
+import threading
+
 if sys.platform.startswith("win"):
     sys.stdout.reconfigure(encoding="utf-8")
     sys.stderr.reconfigure(encoding="utf-8")
 
+# Hệ thống tự quản lý Log: Luôn duy trì 500 dòng log gần nhất trong file bot_runtime.log
+LOG_BUFFER = deque(maxlen=500)
+LOG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bot_runtime.log")
+LOG_LOCK = threading.Lock()
+LAST_FLUSH_TIME = 0.0
+
+def _flush_buffer_to_disk_locked():
+    """Ghi đè nội dung 500 dòng log gần nhất vào file bot_runtime.log"""
+    try:
+        content = "\n".join(list(LOG_BUFFER))
+        with open(LOG_FILE, "w", encoding="utf-8") as f:
+            f.write(content + "\n")
+    except Exception:
+        pass
+
+class RingBufferLogger:
+    def __init__(self, original_stream):
+        self.original_stream = original_stream
+
+    def write(self, data):
+        global LAST_FLUSH_TIME
+        if not data:
+            return
+        try:
+            self.original_stream.write(data)
+            self.original_stream.flush()
+        except Exception:
+            pass
+
+        # Ghi vào buffer và tự động cập nhật file bot_runtime.log
+        if data.strip():
+            ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            with LOG_LOCK:
+                for line in data.splitlines():
+                    clean_line = line.strip()
+                    if clean_line:
+                        formatted = f"[{ts}] {clean_line}"
+                        LOG_BUFFER.append(formatted)
+                
+                # Cập nhật file bot_runtime.log ngay lập tức (giới hạn tối đa 1 lần/giây để không nghẽn ổ đĩa)
+                now = time.time()
+                if now - LAST_FLUSH_TIME >= 1.0 or len(LOG_BUFFER) < 5:
+                    LAST_FLUSH_TIME = now
+                    _flush_buffer_to_disk_locked()
+
+    def flush(self):
+        try:
+            self.original_stream.flush()
+        except Exception:
+            pass
+        with LOG_LOCK:
+            _flush_buffer_to_disk_locked()
+
+    def isatty(self):
+        return getattr(self.original_stream, "isatty", lambda: False)()
+
+sys.stdout = RingBufferLogger(sys.stdout)
+sys.stderr = RingBufferLogger(sys.stderr)
+
+
+def get_recent_logs(lines: int = 100) -> str:
+    """Lấy N dòng log gần nhất từ Ring Buffer"""
+    with LOG_LOCK:
+        selected = list(LOG_BUFFER)[-lines:]
+    return "\n".join(selected)
+
+
+def dump_logs_to_file():
+    """Ghi 500 dòng log hiện tại vào file bot_runtime.log"""
+    try:
+        with LOG_LOCK:
+            content = "\n".join(list(LOG_BUFFER))
+        with open(LOG_FILE, "w", encoding="utf-8") as f:
+            f.write(content + "\n")
+    except Exception:
+        pass
+
 import pyrogram.utils
-# Vá lỗi giới hạn 32-bit peer ID của Pyrogram để hỗ trợ đầy đủ Channel/Supergroup 64-bit hiện đại
-pyrogram.utils.MIN_CHANNEL_ID = -1009999999999
+# Vá lỗi giới hạn peer ID của Pyrogram: mở rộng MIN_CHANNEL_ID để hỗ trợ Supergroup 64-bit (-100...)
+pyrogram.utils.MIN_CHANNEL_ID = -10099999999999
+pyrogram.utils.MAX_CHANNEL_ID = -1000000000000
 pyrogram.utils.MIN_CHAT_ID = -999999999999
 
-from pyrogram import Client, filters, idle
+from pyrogram import Client, filters, idle, raw, errors
 from pyrogram.enums import ParseMode, ChatType
 from pyrogram.types import (
     Message,
@@ -622,7 +703,9 @@ async def cmd_help(client: Client, message: Message):
         "🛑 <code>/cancel_all</code> — Hủy toàn bộ hàng đợi\n"
         "📊 <code>/status</code> — Thống kê VPS & Ổ cứng\n"
         "🧹 <code>/clean</code> — Dọn file tạm\n"
+        "📜 <code>/log [số_dòng|file]</code> — Xem trực tiếp hoặc tải 500 dòng log gần nhất\n"
         "⚙️ <code>/source</code> — Quản lý Referer chống chặn\n"
+        "🔄 <code>/sync_vid [số_lượng]</code> — Quét & forward video từ chat hiện tại ➔ Topic Movie\n"
         "🧠 <code>/anti &lt;prompt&gt;</code> — Ra lệnh cho Antigravity AI code trực tiếp trên VPS\n"
     )
     await message.reply_text(help_text, reply_markup=build_reply_keyboard())
@@ -631,6 +714,28 @@ async def cmd_help(client: Client, message: Message):
 @bot.on_message(ALLOWED_GROUP_FILTER & (filters.command(["dest", "destination"]) | filters.regex(r"^🎯 Nơi lưu$")))
 async def cmd_dest(client: Client, message: Message):
     cmd_parts = message.text.strip().split() if message.text else []
+    
+    # Cú pháp đặt cụ thể topic: /dest movie <id>, /dest mp3 <id>, /dest photo <id>, /dest group <id>
+    if len(cmd_parts) >= 3 and not message.text.startswith("🎯"):
+        sub_cmd = cmd_parts[1].strip().lower()
+        sub_val = cmd_parts[2].strip()
+        if sub_cmd in ["movie", "phim"]:
+            db.set_topic_destinations(group_id=None, topic_movie=sub_val)
+            await message.reply_text(f"✅ Đã đặt Topic Movie ID: <code>{sub_val}</code>", reply_markup=build_reply_keyboard())
+            return
+        elif sub_cmd in ["mp3", "nhac", "audio"]:
+            db.set_topic_destinations(group_id=None, topic_mp3=sub_val)
+            await message.reply_text(f"✅ Đã đặt Topic MP3 ID: <code>{sub_val}</code>", reply_markup=build_reply_keyboard())
+            return
+        elif sub_cmd in ["photo", "anh"]:
+            db.set_topic_destinations(group_id=None, topic_photo=sub_val)
+            await message.reply_text(f"✅ Đã đặt Topic Photo ID: <code>{sub_val}</code>", reply_markup=build_reply_keyboard())
+            return
+        elif sub_cmd in ["group", "nhom"]:
+            db.set_topic_destinations(group_id=sub_val)
+            await message.reply_text(f"✅ Đã đặt Group Cloud ID: <code>{sub_val}</code>", reply_markup=build_reply_keyboard())
+            return
+
     if len(cmd_parts) >= 2 and not message.text.startswith("🎯"):
         new_dest = cmd_parts[1].strip()
         db.set_upload_destination(new_dest)
@@ -643,16 +748,271 @@ async def cmd_dest(client: Client, message: Message):
         return
 
     cur_dest = db.get_upload_destination()
+    topics = db.get_topic_destinations()
+    
+    topic_info = ""
+    if topics.get("group_id"):
+        topic_info = (
+            f"☁️ <b>SUPERGROUP TOPICS CLOUD:</b>\n"
+            f"• <b>Nhóm Vault ID:</b> <code>{topics.get('group_id')}</code>\n"
+            f"• 🎬 <b>Topic Movie ID:</b> <code>{topics.get('topic_movie') or 'Chưa đặt'}</code>\n"
+            f"• 🎵 <b>Topic MP3 ID:</b> <code>{topics.get('topic_mp3') or 'Chưa đặt'}</code>\n"
+            f"• 🖼 <b>Topic Photo ID:</b> <code>{topics.get('topic_photo') or 'Chưa đặt'}</code>\n"
+            f"──────────────────────\n"
+        )
+
     dest_label = "Saved Messages ('me')" if cur_dest == "me" else f"Kênh/Chat ID: <code>{cur_dest}</code>"
     await message.reply_text(
-        f"🎯 <b>NƠI LƯU TRỮ HIỆN TẠI:</b> {dest_label}\n"
+        f"🎯 <b>NƠI LƯU TRỮ HIỆN TẠI:</b>\n"
         f"──────────────────────\n"
-        f"💡 <b>Cách đổi nơi lưu:</b>\n"
+        f"{topic_info}"
+        f"📍 <b>Chế độ mặc định chung:</b> {dest_label}\n"
+        f"──────────────────────\n"
+        f"💡 <b>Lệnh cấu hình:</b>\n"
         f"• Lưu vào Saved Messages: <code>/dest me</code>\n"
-        f"• Lưu vào Kênh riêng: <code>/dest -100xxxxxxxxxx</code>\n\n"
-        f"<i>(Lưu ý: Userbot của bạn phải là thành viên/admin của kênh đích để có quyền đăng bài)</i>",
+        f"• Đổi Topic Movie: <code>/dest movie &lt;topic_id&gt;</code>\n"
+        f"• Đổi Topic MP3: <code>/dest mp3 &lt;topic_id&gt;</code>\n"
+        f"• Đổi Group Cloud: <code>/dest group &lt;group_id&gt;</code>\n\n"
+        f"<i>(Lưu ý: Userbot của bạn phải là thành viên/admin của nhóm để có quyền gửi file)</i>",
         reply_markup=build_reply_keyboard()
     )
+
+
+# Trạng thái tiến trình đồng bộ video
+SYNC_TASK_STATE = {
+    "is_running": False,
+    "task": None,
+    "cancel": False
+}
+
+
+async def execute_sync_video_process(responder_client: Client, message: Message, source_chat_id: int | str):
+    """Xử lý đồng bộ video từ bất kỳ cuộc trò chuyện nguồn nào về Topic Movie"""
+    global SYNC_TASK_STATE
+
+    cmd_parts = message.text.strip().split() if message.text else []
+    if len(cmd_parts) >= 2 and cmd_parts[1].lower() in ["cancel", "stop", "huy"]:
+        if SYNC_TASK_STATE["is_running"]:
+            SYNC_TASK_STATE["cancel"] = True
+            await message.reply_text("🛑 Đã gửi tín hiệu dừng đồng bộ video!")
+        else:
+            await message.reply_text("ℹ️ Hiện không có tiến trình đồng bộ nào đang chạy.")
+        return
+
+    if SYNC_TASK_STATE["is_running"]:
+        await message.reply_text("⚠️ Đang có một tiến trình đồng bộ đang chạy dở! Gõ <code>/sync_vid cancel</code> để dừng.")
+        return
+
+    topics = db.get_topic_destinations()
+    group_id_str = topics.get("group_id")
+    topic_movie_str = topics.get("topic_movie")
+
+    if not group_id_str or not topic_movie_str:
+        await message.reply_text("❌ Chưa cấu hình Group Cloud hoặc Topic Movie! Vui lòng dùng <code>/dest</code> để kiểm tra.")
+        return
+
+    try:
+        target_group_id = int(group_id_str)
+        target_topic_id = int(topic_movie_str)
+    except ValueError:
+        await message.reply_text("❌ ID nhóm hoặc Topic không hợp lệ!")
+        return
+
+    # Giới hạn số lượng tin nhắn muốn quét (mặc định quét hết 0 hoặc theo số lượng người dùng chỉ định)
+    limit = None
+    if len(cmd_parts) >= 2:
+        try:
+            limit = int(cmd_parts[1])
+        except ValueError:
+            limit = None
+
+    source_title = getattr(message.chat, "title", None) or getattr(message.chat, "first_name", None) or str(source_chat_id)
+
+    status_msg = await message.reply_text(
+        f"🔄 <b>BẮT ĐẦU ĐỒNG BỘ VIDEO ➔ TOPIC MOVIE</b>\n"
+        f"──────────────────────\n"
+        f"📍 <b>Nguồn quét:</b> <b>{html.escape(source_title)}</b> (<code>{source_chat_id}</code>)\n"
+        f"👥 <b>Nhóm đích:</b> <code>{target_group_id}</code>\n"
+        f"🎬 <b>Topic Movie:</b> <code>{target_topic_id}</code>\n"
+        f"⏳ Đang bắt đầu quét lịch sử tin nhắn...",
+        reply_markup=InlineKeyboardMarkup([[
+            InlineKeyboardButton("🛑 Dừng đồng bộ", callback_data="cancel_sync_saved")
+        ]])
+    )
+
+    async def _run_sync():
+        SYNC_TASK_STATE["is_running"] = True
+        SYNC_TASK_STATE["cancel"] = False
+        scanned_count = 0
+        forwarded_count = 0
+        error_count = 0
+        start_time = time.time()
+        last_update = 0.0
+
+        try:
+            # 1. Thu thập danh sách ID tin nhắn video từ chat hiện tại
+            video_msg_ids = []
+            async for msg in user.get_chat_history(source_chat_id, limit=limit or 0):
+                if SYNC_TASK_STATE["cancel"]:
+                    break
+                scanned_count += 1
+                if msg.video or (msg.document and msg.document.mime_type and msg.document.mime_type.startswith("video/")):
+                    video_msg_ids.append(msg.id)
+
+                if time.time() - last_update > 3.0:
+                    last_update = time.time()
+                    try:
+                        await status_msg.edit_text(
+                            f"🔍 <b>Đang quét video từ:</b> <b>{html.escape(source_title)}</b>\n"
+                            f"• Đã duyệt: <b>{scanned_count}</b> tin nhắn\n"
+                            f"• Tìm thấy: <b>{len(video_msg_ids)}</b> video/phim",
+                            reply_markup=InlineKeyboardMarkup([[
+                                InlineKeyboardButton("🛑 Dừng quét", callback_data="cancel_sync_saved")
+                            ]])
+                        )
+                    except Exception:
+                        pass
+
+            if SYNC_TASK_STATE["cancel"]:
+                await status_msg.edit_text(f"🛑 Đã hủy quét sau khi tìm thấy <b>{len(video_msg_ids)}</b> video.")
+                return
+
+            if not video_msg_ids:
+                await status_msg.edit_text(f"ℹ️ Không tìm thấy video nào trong cuộc trò chuyện <b>{html.escape(source_title)}</b>!")
+                return
+
+            # Đảo ngược thứ tự để video cũ gửi trước, video mới gửi sau (giữ đúng timeline)
+            video_msg_ids.reverse()
+            total_videos = len(video_msg_ids)
+
+            await status_msg.edit_text(
+                f"🚀 <b>Bắt đầu chuyển {total_videos} video sang Topic Movie...</b>\n"
+                f"⏳ Chờ Userbot thực hiện chuyển tiếp..."
+            )
+
+            # Resolve peers
+            try:
+                to_peer = await user.resolve_peer(target_group_id)
+            except Exception:
+                chat_obj = await user.get_chat(target_group_id)
+                to_peer = await user.resolve_peer(chat_obj.id)
+
+            from_peer = await user.resolve_peer(source_chat_id)
+
+            # Forward theo từng lô 10 tin nhắn
+            chunk_size = 10
+            for i in range(0, total_videos, chunk_size):
+                if SYNC_TASK_STATE["cancel"]:
+                    break
+
+                chunk = video_msg_ids[i:i + chunk_size]
+                try:
+                    await user.invoke(
+                        raw.functions.messages.ForwardMessages(
+                            to_peer=to_peer,
+                            from_peer=from_peer,
+                            id=chunk,
+                            random_id=[user.rnd_id() for _ in chunk],
+                            top_msg_id=target_topic_id,
+                            drop_author=False
+                        )
+                    )
+                    forwarded_count += len(chunk)
+                except errors.FloodWait as fw:
+                    await asyncio.sleep(fw.value + 1)
+                    try:
+                        await user.invoke(
+                            raw.functions.messages.ForwardMessages(
+                                to_peer=to_peer,
+                                from_peer=from_peer,
+                                id=chunk,
+                                random_id=[user.rnd_id() for _ in chunk],
+                                top_msg_id=target_topic_id,
+                                drop_author=False
+                            )
+                        )
+                        forwarded_count += len(chunk)
+                    except Exception as err:
+                        error_count += len(chunk)
+                        print(f"[Sync Forward Error retry] {err}", flush=True)
+                except Exception as err:
+                    error_count += len(chunk)
+                    print(f"[Sync Forward Error] {err}", flush=True)
+
+                now = time.time()
+                if now - last_update > 3.0 or forwarded_count == total_videos:
+                    last_update = now
+                    pct = int(forwarded_count / total_videos * 100)
+                    try:
+                        await status_msg.edit_text(
+                            f"🔄 <b>Đang đồng bộ video sang Topic Movie:</b>\n"
+                            f"──────────────────────\n"
+                            f"📍 <b>Nguồn:</b> <b>{html.escape(source_title)}</b>\n"
+                            f"🎬 <b>Tiến độ:</b> <code>{forwarded_count}/{total_videos}</code> (<b>{pct}%</b>)\n"
+                            f"⚠️ <b>Lỗi:</b> <code>{error_count}</code>\n"
+                            f"⏱ <b>Thời gian:</b> <code>{int(now - start_time)}s</code>",
+                            reply_markup=InlineKeyboardMarkup([[
+                                InlineKeyboardButton("🛑 Dừng đồng bộ", callback_data="cancel_sync_saved")
+                            ]])
+                        )
+                    except Exception:
+                        pass
+
+                # Tạm dừng nhẹ 1.5 giây giữa các lô để chống FloodWait Telegram
+                await asyncio.sleep(1.5)
+
+            elapsed = int(time.time() - start_time)
+            cancel_note = " <i>(Đã dừng sớm theo yêu cầu)</i>" if SYNC_TASK_STATE["cancel"] else ""
+            await status_msg.edit_text(
+                f"✅ <b>HOÀN TẤT ĐỒNG BỘ VIDEO!</b>{cancel_note}\n"
+                f"──────────────────────\n"
+                f"📍 <b>Nguồn quét:</b> <b>{html.escape(source_title)}</b>\n"
+                f"🎬 <b>Tổng video đã chuyển:</b> <code>{forwarded_count}/{total_videos}</code>\n"
+                f"⚠️ <b>Thất bại:</b> <code>{error_count}</code>\n"
+                f"⏱ <b>Tổng thời gian:</b> <code>{elapsed}s</code>\n"
+                f"📂 <b>Đích đến:</b> Supergroup <code>{target_group_id}</code> (Topic #{target_topic_id})"
+            )
+        except Exception as e:
+            await status_msg.edit_text(f"❌ <b>Lỗi khi đồng bộ:</b> {html.escape(str(e))}")
+        finally:
+            SYNC_TASK_STATE["is_running"] = False
+            SYNC_TASK_STATE["task"] = None
+            SYNC_TASK_STATE["cancel"] = False
+
+    SYNC_TASK_STATE["task"] = asyncio.create_task(_run_sync())
+
+
+# 1. Nhận lệnh từ Bot trong các nhóm bot có mặt
+@bot.on_message(filters.command(["sync_vid", "sync_video", "sync_saved", "forward_saved", "sync_movie"]))
+async def bot_cmd_sync_vid(client: Client, message: Message):
+    source_chat = message.chat.id
+    # Nếu gõ trong chat riêng với bot mà người dùng muốn đồng bộ Saved Messages
+    if message.chat.type == ChatType.PRIVATE:
+        cmd_parts = message.text.strip().split() if message.text else []
+        if len(cmd_parts) >= 2 and cmd_parts[1].lower() in ["me", "saved"]:
+            source_chat = "me"
+    await execute_sync_video_process(client, message, source_chat)
+
+
+# 2. Cho phép gõ trực tiếp qua tài khoản Userbot (.sync_vid hoặc /sync_vid) ở BẤT KỲ nhóm, kênh hay chat riêng nào!
+@user.on_message((filters.me | filters.outgoing) & filters.command(["sync_vid", "sync_video", "sync_saved", "sync_movie"], prefixes=["/", "."]))
+async def user_cmd_sync_vid(client: Client, message: Message):
+    # Nếu ở trong nhóm điều khiển và dùng lệnh "/", Bot UI sẽ đảm nhiệm để có nút Inline Keyboard đẹp
+    raw_text = getattr(message, "text", "") or ""
+    if message.chat.id in CONTROL_CHATS and raw_text.startswith("/"):
+        return
+    await execute_sync_video_process(client, message, message.chat.id)
+
+
+@bot.on_callback_query(filters.regex(r"^cancel_sync_saved$"))
+async def cb_cancel_sync_saved(client: Client, callback_query: CallbackQuery):
+    global SYNC_TASK_STATE
+    if SYNC_TASK_STATE["is_running"]:
+        SYNC_TASK_STATE["cancel"] = True
+        await callback_query.answer("Đang dừng đồng bộ...", show_alert=True)
+    else:
+        await callback_query.answer("Không có tiến trình nào đang chạy.", show_alert=False)
+
 
 
 @bot.on_message(ALLOWED_GROUP_FILTER & (filters.command(["cookie", "cookies"]) | filters.regex(r"^🍪 Cookies$")))
@@ -1087,6 +1447,45 @@ async def cmd_clean(client: Client, message: Message):
         f"🗑 Đã xóa: <code>{cleaned_count}</code> file rác\n"
         f"💾 Giải phóng: <code>{freed_mb:.2f} MB</code>"
     )
+
+
+@bot.on_message(ALLOWED_GROUP_FILTER & filters.command(["log", "logs"]))
+async def cmd_logs(client: Client, message: Message):
+    """Xem trực tiếp các dòng log gần nhất từ bộ nhớ đệm hoặc tải file log"""
+    dump_logs_to_file()
+    args = message.text.strip().split() if message.text else []
+    
+    # Nếu muốn tải file log đầy đủ 500 dòng
+    if len(args) >= 2 and args[1].lower() in ["file", "doc", "full", "all"]:
+        if os.path.exists(LOG_FILE) and os.path.getsize(LOG_FILE) > 0:
+            await message.reply_document(
+                document=LOG_FILE,
+                caption=f"📋 <b>File Log Runtime (Tối đa 500 dòng gần nhất)</b>\n🕒 <i>{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}</i>"
+            )
+        else:
+            await message.reply_text("ℹ️ Chưa có dữ liệu log ghi nhận.")
+        return
+
+    # Mặc định lấy 30 dòng gần nhất (hoặc theo số lượng user chỉ định)
+    lines_count = 30
+    if len(args) >= 2:
+        try:
+            lines_count = min(100, max(5, int(args[1])))
+        except ValueError:
+            lines_count = 30
+
+    logs_text = get_recent_logs(lines_count)
+    if not logs_text.strip():
+        await message.reply_text("ℹ️ Bộ đệm log hiện đang trống.")
+        return
+
+    # Cắt ngắn nếu vượt quá giới hạn tin nhắn Telegram (4096 ký tự)
+    if len(logs_text) > 3800:
+        logs_text = "...\n" + logs_text[-3800:]
+
+    header = f"📋 <b>LOG RUNTIME GẦN NHẤT ({lines_count} dòng)</b>\n"
+    footer = f"\n──────────────────────\n💡 Gõ <code>/log file</code> để tải file log đầy đủ 500 dòng."
+    await message.reply_text(f"{header}<code>{html.escape(logs_text)}</code>{footer}")
 
 
 @bot.on_message(ALLOWED_GROUP_FILTER & (filters.command("source") | filters.regex(r"^⚙️ Nguồn Referer$")))
@@ -1699,13 +2098,41 @@ async def run_pipeline_job(job: DownloadJob):
                 None, download_remote_poster, job.thumb_url, job.thumb_path
             )
 
-        # Lấy địa chỉ lưu trữ cấu hình (Saved Messages hoặc Kênh riêng)
-        raw_dest = db.get_upload_destination() or "me"
-        try:
-            target_dest = int(raw_dest)
-        except ValueError:
-            target_dest = raw_dest
-        dest_title = "Saved Messages" if str(target_dest) == "me" else f"Kênh/Chat ({target_dest})"
+        # Lấy địa chỉ lưu trữ cấu hình (Supergroup Topic Vault hoặc Saved Messages/Kênh riêng)
+        vault_topics = db.get_topic_destinations()
+        group_id_val = vault_topics.get("group_id")
+
+        target_dest = "me"
+        target_thread_id = None
+        dest_title = "Saved Messages"
+
+        if group_id_val:
+            try:
+                target_dest = int(group_id_val)
+            except ValueError:
+                target_dest = group_id_val
+
+            if job.is_audio_only and vault_topics.get("topic_mp3"):
+                try:
+                    target_thread_id = int(vault_topics["topic_mp3"])
+                except ValueError:
+                    target_thread_id = None
+                dest_title = f"Topic MP3 #{target_thread_id}"
+            elif not job.is_audio_only and vault_topics.get("topic_movie"):
+                try:
+                    target_thread_id = int(vault_topics["topic_movie"])
+                except ValueError:
+                    target_thread_id = None
+                dest_title = f"Topic Movie #{target_thread_id}"
+            else:
+                dest_title = f"Nhóm Cloud ({target_dest})"
+        else:
+            raw_dest = db.get_upload_destination() or "me"
+            try:
+                target_dest = int(raw_dest)
+            except ValueError:
+                target_dest = raw_dest
+            dest_title = "Saved Messages" if str(target_dest) == "me" else f"Kênh/Chat ({target_dest})"
 
         job.state = "WAITING_UPLOAD"
         try:
@@ -1747,33 +2174,39 @@ async def run_pipeline_job(job: DownloadJob):
                     caption = f"{hashtags}{trim_badge}\n🔗 <code>{html.escape(source_url)}</code>{part_suffix}"
                     parsed_u = urlparse(source_url)
                     performer = parsed_u.netloc or "Audio"
-                    await user.send_audio(
-                        chat_id=target_dest,
-                        audio=file_path,
-                        caption=caption,
-                        title=clean_title[:60],
-                        performer=performer,
-                        duration=duration,
-                        thumb=created_thumb,
-                        progress=tracker.callback
-                    )
+                    upload_kwargs = {
+                        "chat_id": target_dest,
+                        "audio": file_path,
+                        "caption": caption,
+                        "title": clean_title[:60],
+                        "performer": performer,
+                        "duration": duration,
+                        "thumb": created_thumb,
+                        "progress": tracker.callback
+                    }
+                    if target_thread_id is not None:
+                        upload_kwargs["message_thread_id"] = target_thread_id
+                    await user.send_audio(**upload_kwargs)
                 else:
                     duration, width, height = get_video_metadata(file_path)
                     if not created_thumb:
                         created_thumb = generate_thumbnail(file_path, job.thumb_path, duration)
                     caption = f"🎬 <b>{html.escape(clean_title)}</b>{trim_badge}\n{hashtags}\n🔗 <code>{html.escape(source_url)}</code>{part_suffix}"
 
-                    await user.send_video(
-                        chat_id=target_dest,
-                        video=file_path,
-                        caption=caption,
-                        duration=duration,
-                        width=width,
-                        height=height,
-                        thumb=created_thumb,
-                        supports_streaming=True,
-                        progress=tracker.callback
-                    )
+                    upload_kwargs = {
+                        "chat_id": target_dest,
+                        "video": file_path,
+                        "caption": caption,
+                        "duration": duration,
+                        "width": width,
+                        "height": height,
+                        "thumb": created_thumb,
+                        "supports_streaming": True,
+                        "progress": tracker.callback
+                    }
+                    if target_thread_id is not None:
+                        upload_kwargs["message_thread_id"] = target_thread_id
+                    await user.send_video(**upload_kwargs)
 
             job.state = "COMPLETED"
             job.completed_at = time.time()

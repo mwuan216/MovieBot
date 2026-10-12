@@ -174,3 +174,26 @@ def set_upload_destination(dest: str):
     set_setting("upload_dest", dest)
 
 
+def get_topic_destinations() -> dict:
+    """Lấy cấu hình group và topic ID cho movie, mp3, photo"""
+    return {
+        "group_id": get_setting("vault_group_id", None),
+        "topic_movie": get_setting("vault_topic_movie", None),
+        "topic_mp3": get_setting("vault_topic_mp3", None),
+        "topic_photo": get_setting("vault_topic_photo", None),
+    }
+
+
+def set_topic_destinations(group_id: str, topic_movie: str = None, topic_mp3: str = None, topic_photo: str = None):
+    """Cập nhật cấu hình group và các topic"""
+    if group_id:
+        set_setting("vault_group_id", str(group_id))
+    if topic_movie:
+        set_setting("vault_topic_movie", str(topic_movie))
+    if topic_mp3:
+        set_setting("vault_topic_mp3", str(topic_mp3))
+    if topic_photo:
+        set_setting("vault_topic_photo", str(topic_photo))
+
+
+
