@@ -232,7 +232,10 @@ def clean_and_tag_title(raw_title: str, source_url: str = "", quality: str = Non
         tags.append(f"#{main_dom}")
 
     if quality:
-        tags.append(f"#p{quality.lower().replace('p', '')}")
+        if str(quality).lower() == "mp3":
+            tags.append("#MP3")
+        else:
+            tags.append(f"#p{quality.lower().replace('p', '')}")
 
     hashtags_str = ' '.join(dict.fromkeys(tags))
     return final_title, hashtags_str
@@ -327,7 +330,7 @@ def convert_to_mp3(file_path: str) -> str:
         return file_path
     base_dir = os.path.dirname(file_path)
     base_name = os.path.splitext(os.path.basename(file_path))[0]
-    out_mp3 = os.path.join(base_dir, f"{base_name}.mp3")
+    out_mp3 = os.path.join(base_dir, f"{base_name}_audio.mp3" if file_path.lower().endswith(".mp3") else f"{base_name}.mp3")
 
     cmd = [
         config.FFMPEG_PATH, "-y",
@@ -341,10 +344,18 @@ def convert_to_mp3(file_path: str) -> str:
     try:
         res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
         if res.returncode == 0 and os.path.exists(out_mp3) and os.path.getsize(out_mp3) > 0:
-            try:
-                os.remove(file_path)
-            except Exception:
-                pass
+            final_mp3 = os.path.join(base_dir, f"{base_name}.mp3")
+            if out_mp3 != file_path:
+                try:
+                    os.remove(file_path)
+                except Exception:
+                    pass
+            if out_mp3 != final_mp3:
+                try:
+                    os.replace(out_mp3, final_mp3)
+                    return final_mp3
+                except Exception:
+                    pass
             return out_mp3
     except Exception:
         pass
@@ -709,6 +720,17 @@ def download_stream(stream_url: str, referer_url: str, origin_url: str = "", coo
         raise DownloadCancelledException("Quá trình tải đã bị hủy.")
 
     if is_audio_only:
+        # Cắt phân đoạn nếu có yêu cầu
+        if has_range and os.path.exists(merged_file):
+            actual_dur = get_media_duration(merged_file)
+            expected_dur = end_sec - start_sec
+            if actual_dur > expected_dur + 3:
+                if progress_callback:
+                    progress_callback(f"✂️ <b>Đang cắt phân đoạn {format_time(start_sec)} ➔ {format_time(end_sec)}...</b>")
+                merged_file = trim_video(merged_file, str(start_sec), str(end_sec))
+        elif trim_start and trim_end and os.path.exists(merged_file):
+            merged_file = trim_video(merged_file, str(trim_start), str(trim_end))
+
         if progress_callback:
             progress_callback("🎵 <b>Đang chuyển đổi sang định dạng MP3 192k (FFmpeg)...</b>")
         merged_file = convert_to_mp3(merged_file)

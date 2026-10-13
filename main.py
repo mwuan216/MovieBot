@@ -7,11 +7,14 @@ import html
 import shutil
 import subprocess
 import asyncio
+import logging
 from datetime import datetime
 from urllib.parse import urlparse
 
 from collections import deque
 import threading
+
+logger = logging.getLogger("MovieBot")
 
 if sys.platform.startswith("win"):
     sys.stdout.reconfigure(encoding="utf-8")
@@ -121,6 +124,7 @@ from downloader import (
     format_duration,
     format_bytes,
     DownloadCancelledException,
+    get_media_duration,
     get_video_metadata,
     generate_thumbnail,
     download_remote_poster,
@@ -129,6 +133,13 @@ from downloader import (
     convert_to_mp3,
     parse_time_to_seconds
 )
+
+if "get_media_duration" not in globals():
+    try:
+        from downloader import get_media_duration
+    except ImportError:
+        def get_media_duration(file_path: str) -> float:
+            return 0.0
 
 try:
     import psutil
@@ -441,6 +452,12 @@ async def cb_cut_menu(client: Client, query: CallbackQuery):
     qualities = selected.get("qualities") or []
     title = task.get("title", "Video")
 
+    current_mode = db.get_download_mode()
+    if current_mode == "mp3":
+        # Ở chế độ MP3, không cần chọn độ phân giải video, chuyển thẳng sang chọn thời gian cắt MP3
+        await show_cut_time_menu(query, task, idx, quality="mp3")
+        return
+
     # Nếu luồng có nhiều chất lượng (720p, 480p,...), cho người dùng chọn chất lượng trước
     if qualities and len(qualities) > 1:
         lines = [
@@ -495,10 +512,13 @@ async def show_cut_time_menu(query: CallbackQuery, task: dict, idx: int, quality
     title = task.get("title", "Video")
     presets = generate_cut_presets(duration)
 
-    q_badge = f" ({quality}p)" if quality else ""
+    current_mode = db.get_download_mode()
+    is_mp3 = (current_mode == "mp3") or (quality and str(quality).lower() == "mp3")
+    media_icon = "🎵" if is_mp3 else "🎬"
+    q_badge = " (MP3 192k)" if is_mp3 else (f" ({quality}p)" if quality else "")
     lines = [
         f"✂️ <b>CHỌN THỜI GIAN CẮT{q_badge} — LUỒNG [{idx + 1}]</b>",
-        f"🎬 <b>{html.escape(title[:55])}</b>",
+        f"{media_icon} <b>{html.escape(title[:55])}</b>",
         f"⏱ <b>Thời lượng gốc:</b> <code>{format_time(duration) if duration > 0 else 'Không rõ'}</code>\n",
         "👇 <b>Bấm chọn nhanh một phân đoạn hoặc tự nhập thời gian:</b>"
     ]
@@ -552,9 +572,12 @@ async def cb_cut_download(client: Client, query: CallbackQuery):
     trim_start = format_time(s_sec)
     trim_end = format_time(e_sec)
 
+    current_mode = db.get_download_mode()
+    is_audio_only = (current_mode == "mp3") or (quality and str(quality).lower() == "mp3")
+
     await query.answer(f"✂️ Đã thêm vào hàng đợi đoạn {trim_start} ➔ {trim_end}!", show_alert=False)
     await enqueue_download_job(bot, query.message, task, selected, idx, quality=quality,
-                               trim_start=trim_start, trim_end=trim_end)
+                               is_audio_only=is_audio_only, trim_start=trim_start, trim_end=trim_end)
 
 
 @bot.on_callback_query(filters.regex(r"^cut_c_(\d+)$"))
@@ -1341,9 +1364,21 @@ async def cmd_antigravity(client: Client, message: Message):
             admin_env["LOCALAPPDATA"] = r"C:\Users\Administrator\AppData\Local"
             admin_env["PATH"] = r"C:\Users\Administrator\.gemini\bin;" + admin_env.get("PATH", "")
 
+            # Bao bọc prompt với chỉ thị bắt buộc sửa đổi codebase trực tiếp
+            full_prompt = (
+                "You are an automated software engineer maintaining this Telegram MovieBot project.\n"
+                "USER INSTRUCTION / BUG REPORT / FEATURE REQUEST:\n"
+                f"{prompt}\n\n"
+                "CRITICAL REQUIREMENTS:\n"
+                "1. If the user reports an issue or requests a code change/feature/investigation, you must directly inspect AND EDIT/MODIFY the codebase files (e.g. sniffer.py, main.py, downloader.py, config.py, db.py) using file editing tools to solve it.\n"
+                "2. Do NOT just explain or investigate without applying code fixes. The user expects actual code changes applied to the repository files unless they explicitly state 'do not modify code'.\n"
+                "3. Clean up any temporary scratch files you created before finishing.\n"
+                "4. Ensure your changes compile and have no syntax errors."
+            )
+
             # Chạy Antigravity CLI với full quyền sửa đổi code và bypass toàn bộ xác nhận
             proc = await asyncio.create_subprocess_exec(
-                AGY_PATH, "-p", prompt,
+                AGY_PATH, "-p", full_prompt,
                 "--dangerously-skip-permissions",
                 "--mode", "accept-edits",
                 cwd=config.BASE_DIR,
@@ -1364,6 +1399,31 @@ async def cmd_antigravity(client: Client, message: Message):
                 await status_msg.edit_text(
                     f"❌ <b>[Antigravity] Xảy ra sự cố khi thực thi (Mã lỗi {proc.returncode}):</b>\n"
                     f"<code>{html.escape(err_detail[:1500])}</code>"
+                )
+                return
+
+            clean_summary = out_str or err_str or "Đã hoàn thành yêu cầu từ Antigravity."
+            if len(clean_summary) > 2500:
+                clean_summary = clean_summary[:1200] + "\n...\n" + clean_summary[-1200:]
+
+            # Kiểm tra xem có file nào trong dự án thực sự bị thay đổi hay không
+            git_proc = await asyncio.create_subprocess_exec(
+                "git", "status", "--porcelain",
+                cwd=config.BASE_DIR,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE
+            )
+            g_out, _ = await git_proc.communicate()
+            changed_lines = [line.strip() for line in g_out.decode("utf-8", errors="ignore").splitlines() if line.strip()]
+
+            if not changed_lines:
+                # Không có file nào thay đổi -> Chỉ báo cáo kết quả văn bản, không restart service
+                await status_msg.edit_text(
+                    f"ℹ️ <b>[Antigravity] Kết quả phản hồi (Không có file code nào bị thay đổi):</b>\n"
+                    f"⏱ Thời gian: <code>{format_duration(elapsed)}</code>\n\n"
+                    f"📋 <b>Chi tiết:</b>\n"
+                    f"<code>{html.escape(clean_summary)}</code>\n\n"
+                    f"<i>Lưu ý: Do không có file code nào thay đổi, bot giữ nguyên và không khởi động lại.</i>"
                 )
                 return
 
@@ -1396,50 +1456,60 @@ async def cmd_antigravity(client: Client, message: Message):
                 return
 
             # Thành công: Báo cáo kết quả và tự động restart service
-            clean_summary = out_str or err_str or "Đã hoàn thành yêu cầu từ Antigravity."
-            if len(clean_summary) > 2500:
-                clean_summary = clean_summary[:1200] + "\n...\n" + clean_summary[-1200:]
+            changed_files_desc = "\n".join([f"• <code>{html.escape(c)}</code>" for c in changed_lines[:8]])
+            if len(changed_lines) > 8:
+                changed_files_desc += f"\n• <i>...và {len(changed_lines) - 8} thay đổi khác</i>"
 
-            await status_msg.edit_text(
-                f"🎉 <b>[Antigravity] Hoàn tất và cập nhật code thành công!</b>\n"
-                f"⏱ Thời gian thực thi: <code>{format_duration(elapsed)}</code>\n\n"
-                f"📋 <b>Tóm tắt thay đổi từ Antigravity:</b>\n"
-                f"<code>{html.escape(clean_summary)}</code>\n\n"
-                f"🔄 <b>Dịch vụ MovieBot đang tự động khởi động lại để áp dụng phiên bản mới...</b>"
-            )
+            safe_summary = clean_summary[:1200] if len(clean_summary) > 1200 else clean_summary
+
+            try:
+                await status_msg.edit_text(
+                    f"🎉 <b>[Antigravity] Đã sửa đổi và cập nhật code thành công!</b>\n"
+                    f"⏱ Thời gian thực thi: <code>{format_duration(elapsed)}</code>\n\n"
+                    f"📁 <b>Các file đã sửa đổi:</b>\n"
+                    f"{changed_files_desc}\n\n"
+                    f"📋 <b>Tóm tắt từ Antigravity:</b>\n"
+                    f"<code>{html.escape(safe_summary)}</code>\n\n"
+                    f"🔄 <b>Dịch vụ MovieBot đang tự động khởi động lại để áp dụng phiên bản mới...</b>"
+                )
+            except Exception:
+                try:
+                    await status_msg.edit_text(
+                        f"🎉 <b>[Antigravity] Đã sửa đổi và cập nhật code thành công!</b>\n"
+                        f"📁 <b>Các file đã sửa đổi:</b>\n"
+                        f"{changed_files_desc}\n\n"
+                        f"🔄 <b>Dịch vụ MovieBot đang tự động khởi động lại để áp dụng phiên bản mới...</b>"
+                    )
+                except Exception:
+                    pass
 
             # Khởi động lại service: Windows Service (MovieBot) hoặc Linux systemd (moviebot)
             if os.name == "nt":
                 restart_script = (
-                    "$svc = 'MovieBot'; "
-                    "Start-Sleep -Seconds 3; "
-                    "Restart-Service -Name $svc -Force"
+                    "Start-Sleep -Seconds 2; "
+                    "try { Restart-Service -Name 'MovieBot' -Force -ErrorAction SilentlyContinue } catch {}"
                 )
-                creation_flags = 0
-                if hasattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB"):
-                    creation_flags |= subprocess.CREATE_BREAKAWAY_FROM_JOB
-                if hasattr(subprocess, "CREATE_NEW_PROCESS_GROUP"):
-                    creation_flags |= subprocess.CREATE_NEW_PROCESS_GROUP
-
                 try:
                     subprocess.Popen(
                         ["powershell.exe", "-NoProfile", "-WindowStyle", "Hidden", "-Command", restart_script],
                         cwd=config.BASE_DIR,
-                        creationflags=creation_flags
+                        creationflags=getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
                     )
                 except Exception:
-                    subprocess.Popen(
-                        ["powershell.exe", "-NoProfile", "-WindowStyle", "Hidden", "-Command", restart_script],
-                        cwd=config.BASE_DIR
-                    )
+                    pass
             else:
-                # Ubuntu / Linux: systemctl restart moviebot
-                linux_restart_script = "sleep 3 && (systemctl restart moviebot || systemctl --user restart moviebot || pkill -f 'python.*main.py')"
-                subprocess.Popen(
-                    ["sh", "-c", linux_restart_script],
-                    cwd=config.BASE_DIR,
-                    start_new_session=True
-                )
+                linux_restart_script = "sleep 2 && (systemctl restart moviebot || systemctl --user restart moviebot || pkill -f 'python.*main.py')"
+                try:
+                    subprocess.Popen(
+                        ["sh", "-c", linux_restart_script],
+                        cwd=config.BASE_DIR,
+                        start_new_session=True
+                    )
+                except Exception:
+                    pass
+
+            # Thoát tiến trình sau 2.5 giây để nạp lại code mới vào RAM
+            asyncio.get_event_loop().call_later(2.5, lambda: os._exit(0))
 
         except Exception as e:
             await status_msg.edit_text(f"❌ <b>Lỗi hệ thống khi gọi Antigravity:</b>\n<code>{html.escape(str(e))}</code>")
@@ -1673,7 +1743,7 @@ def generate_cut_presets(duration: float):
 
 
 def build_sniff_text_and_markup(task: dict) -> tuple[str, InlineKeyboardMarkup]:
-    """Tạo nội dung tin nhắn và các nút bấm Inline cho video đã quét"""
+    """Tạo nội dung tin nhắn và các nút bấm Inline cho video/audio đã quét"""
     title = task.get("title", "Video")
     duration = task.get("duration", 0)
     file_size = task.get("file_size", 0)
@@ -1683,19 +1753,31 @@ def build_sniff_text_and_markup(task: dict) -> tuple[str, InlineKeyboardMarkup]:
     parsed = urlparse(page_url)
     domain = parsed.netloc
     safe_title = html.escape(title[:60])
+    current_mode = db.get_download_mode()
 
     meta_parts = []
     if duration > 0:
         meta_parts.append(f"⏱ <b>Thời lượng:</b> <code>{format_time(duration)}</code>")
-    if file_size > 0:
-        meta_parts.append(f"📦 <b>Dung lượng:</b> <code>~{format_bytes(file_size)}</code>")
 
-    lines = [f"🎬 <b>{safe_title}</b>"]
-    if meta_parts:
-        lines.append(" | ".join(meta_parts))
-    lines.append(f"🌐 <b>Nguồn:</b> <code>{html.escape(domain)}</code>\n")
-
-    lines.append(f"📦 <b>Tìm thấy {len(streams)} luồng khả dụng (Bấm nút bên dưới để tải):</b>\n")
+    if current_mode == "mp3":
+        if duration > 0:
+            mp3_approx_bytes = int(192 * 1000 / 8 * duration)
+            meta_parts.append(f"📦 <b>Dung lượng MP3 (192k):</b> <code>~{format_bytes(mp3_approx_bytes)}</code>")
+        header_icon = "🎵"
+        lines = [f"{header_icon} <b>{safe_title}</b>"]
+        if meta_parts:
+            lines.append(" | ".join(meta_parts))
+        lines.append(f"🌐 <b>Nguồn:</b> <code>{html.escape(domain)}</code>\n")
+        lines.append(f"🎵 <b>Tìm thấy {len(streams)} luồng audio khả dụng (Chế độ MP3):</b>\n")
+    else:
+        if file_size > 0:
+            meta_parts.append(f"📦 <b>Dung lượng:</b> <code>~{format_bytes(file_size)}</code>")
+        header_icon = "🎬"
+        lines = [f"{header_icon} <b>{safe_title}</b>"]
+        if meta_parts:
+            lines.append(" | ".join(meta_parts))
+        lines.append(f"🌐 <b>Nguồn:</b> <code>{html.escape(domain)}</code>\n")
+        lines.append(f"📦 <b>Tìm thấy {len(streams)} luồng khả dụng (Bấm nút bên dưới để tải):</b>\n")
 
     inline_buttons = []
 
@@ -1707,42 +1789,49 @@ def build_sniff_text_and_markup(task: dict) -> tuple[str, InlineKeyboardMarkup]:
         s_size = s.get("file_size") or 0
 
         is_stream_audio = s.get("is_audio") or "audio" in s.get("type", "").lower()
-        stream_icon = "🎵" if is_stream_audio else "📹"
-        lines.append(f"{stream_icon} <b>Luồng [{idx}]</b> (<code>{s['type']}</code>) — <code>{stream_file[:25]}</code>")
 
-        if qualities:
-            q_badges = []
-            for q in qualities:
-                q_key = q if q.endswith("p") else f"{q}p"
-                sz = quality_sizes.get(q) or quality_sizes.get(q_key) or quality_sizes.get(q.rstrip("p"))
-                if not sz and len(qualities) == 1 and s_size > 0:
-                    sz = format_bytes(s_size)
-                if sz:
-                    q_badges.append(f"<b>{q_key}:</b> <code>~{sz}</code>")
-                else:
-                    q_badges.append(f"<b>{q_key}</b>")
-
-            if len(q_badges) <= 2:
-                lines.append(f"   ▫️ " + " | ".join(q_badges))
+        if current_mode == "mp3":
+            stream_icon = "🎵"
+            lines.append(f"{stream_icon} <b>Luồng [{idx}]</b> (<code>{s['type']}</code>) — <code>{stream_file[:25]}</code>")
+            if duration > 0:
+                mp3_sz = format_bytes(int(192 * 1000 / 8 * duration))
+                lines.append(f"   ▫️ <b>Định dạng:</b> <code>MP3 Audio (192kbps)</code> | <b>Dung lượng:</b> <code>~{mp3_sz}</code>")
             else:
-                chunk_size = 2 if any(len(b) > 25 for b in q_badges) else 3
-                for i in range(0, len(q_badges), chunk_size):
-                    chunk = q_badges[i:i + chunk_size]
-                    lines.append("   ▫️ " + " | ".join(chunk))
-        elif s_size > 0:
-            lines.append(f"   ▫️ <b>Dung lượng:</b> <code>~{format_bytes(s_size)}</code>")
+                lines.append("   ▫️ <b>Định dạng:</b> <code>MP3 Audio (192kbps)</code>")
+        else:
+            stream_icon = "🎵" if is_stream_audio else "📹"
+            lines.append(f"{stream_icon} <b>Luồng [{idx}]</b> (<code>{s['type']}</code>) — <code>{stream_file[:25]}</code>")
+            if qualities:
+                q_badges = []
+                for q in qualities:
+                    q_key = q if q.endswith("p") else f"{q}p"
+                    sz = quality_sizes.get(q) or quality_sizes.get(q_key) or quality_sizes.get(q.rstrip("p"))
+                    if not sz and len(qualities) == 1 and s_size > 0:
+                        sz = format_bytes(s_size)
+                    if sz:
+                        q_badges.append(f"<b>{q_key}:</b> <code>~{sz}</code>")
+                    else:
+                        q_badges.append(f"<b>{q_key}</b>")
+
+                if len(q_badges) <= 2:
+                    lines.append(f"   ▫️ " + " | ".join(q_badges))
+                else:
+                    chunk_size = 2 if any(len(b) > 25 for b in q_badges) else 3
+                    for i in range(0, len(q_badges), chunk_size):
+                        chunk = q_badges[i:i + chunk_size]
+                        lines.append("   ▫️ " + " | ".join(chunk))
+            elif s_size > 0:
+                lines.append(f"   ▫️ <b>Dung lượng:</b> <code>~{format_bytes(s_size)}</code>")
 
         if idx < len(streams):
             lines.append("")
 
         # Phân chia 2 chế độ riêng biệt: Movie vs MP3
-        current_mode = db.get_download_mode()
-
         if current_mode == "mp3":
             # Chế độ MP3 Audio: Chỉ hiển thị nút tải Audio và Cắt Audio
             inline_buttons.append([
                 InlineKeyboardButton(f"🎵 Tải MP3 (192k) L[{idx}]", callback_data=f"dl_{idx}_mp3"),
-                InlineKeyboardButton(f"✂️", callback_data=f"cut_m_{idx}")
+                InlineKeyboardButton(f"✂️ Cắt MP3", callback_data=f"cut_m_{idx}")
             ])
         else:
             # Chế độ Phim (Movie): Tinh gọn, xóa bỏ hoàn toàn nút tải MP3 không cần thiết
@@ -1769,7 +1858,10 @@ def build_sniff_text_and_markup(task: dict) -> tuple[str, InlineKeyboardMarkup]:
         InlineKeyboardButton("🛑 Hủy tất cả", callback_data="cancel_all")
     ])
 
-    lines.append("\n💡 <i>Bạn có thể click trực tiếp các nút bấm bên dưới để tải ngay!</i>")
+    if current_mode == "mp3":
+        lines.append("\n💡 <i>Bạn có thể click trực tiếp các nút bấm bên dưới để tải MP3 ngay!</i>")
+    else:
+        lines.append("\n💡 <i>Bạn có thể click trực tiếp các nút bấm bên dưới để tải ngay!</i>")
     return "\n".join(lines), InlineKeyboardMarkup(inline_buttons)
 
 
@@ -1811,20 +1903,26 @@ async def process_url(client: Client, message: Message, page_url: str):
             if is_queued:
                 SNIFF_WAITING_COUNT = max(0, SNIFF_WAITING_COUNT - 1)
 
+            current_mode = db.get_download_mode()
+            if current_mode == "mp3":
+                analyzing_text = (
+                    "🎵 <b>Đang phân tích và trích xuất nguồn MP3 / Âm thanh...</b>\n"
+                    "⚡ Tự động tối ưu hóa tốc độ trích xuất nhạc..."
+                )
+            else:
+                analyzing_text = (
+                    "🌐 <b>Đang phân tích và bắt luồng video...</b>\n"
+                    "⚡ Tự động tối ưu hóa tốc độ tải trang..."
+                )
+
             if status:
                 try:
-                    await status.edit_text(
-                        "🌐 <b>Đang phân tích và bắt luồng video...</b>\n"
-                        "⚡ Tự động tối ưu hóa tốc độ tải trang..."
-                    )
+                    await status.edit_text(analyzing_text)
                 except Exception:
                     pass
             else:
                 try:
-                    status = await message.reply_text(
-                        "🌐 <b>Đang phân tích và bắt luồng video...</b>\n"
-                        "⚡ Tự động tối ưu hóa tốc độ tải trang..."
-                    )
+                    status = await message.reply_text(analyzing_text)
                 except Exception as e:
                     logger.error(f"Lỗi gửi tin nhắn sniff: {e}")
                     return
@@ -1885,17 +1983,31 @@ async def enqueue_download_job(client: Client, message: Message, task: dict, sel
     JOB_COUNTER += 1
     job_id = JOB_COUNTER
 
+    current_mode = db.get_download_mode()
+    if not is_audio_only:
+        is_audio_only = (current_mode == "mp3") or (quality and str(quality).lower() == "mp3")
+
+    media_icon = "🎵" if is_audio_only else "🎬"
+    stream_icon = "🎵" if is_audio_only else "📹"
+
     if is_audio_only:
         q_label = " định dạng <b>Audio MP3 (192k)</b>"
+        dur = selected.get("duration") or task.get("duration") or 0
+        sz_text = format_bytes(int(192 * 1000 / 8 * dur)) if dur > 0 else None
+        size_info = f" (<code>~{sz_text}</code>)" if sz_text else ""
     elif quality:
         q_label = f" chất lượng <b>{quality}p</b>"
+        quality_sizes = selected.get("quality_sizes") or {}
+        q_key = f"{quality}p"
+        sz = quality_sizes.get(q_key) or (format_bytes(selected.get("file_size")) if selected.get("file_size") else None)
+        size_info = f" (<code>~{sz}</code>)" if sz else ""
     else:
         q_label = " chất lượng <b>tốt nhất (gốc)</b>"
+        quality_sizes = selected.get("quality_sizes") or {}
+        q_key = (selected.get("qualities") or [""])[0]
+        sz = quality_sizes.get(q_key) or (format_bytes(selected.get("file_size")) if selected.get("file_size") else None)
+        size_info = f" (<code>~{sz}</code>)" if sz else ""
 
-    quality_sizes = selected.get("quality_sizes") or {}
-    q_key = f"{quality}p" if quality else (selected.get("qualities") or [""])[0]
-    sz = quality_sizes.get(q_key) or (format_bytes(selected.get("file_size")) if selected.get("file_size") else None)
-    size_info = f" (<code>~{sz}</code>)" if sz and not is_audio_only else ""
     page_title = task.get("title", "Video")
 
     trim_info = ""
@@ -1914,15 +2026,15 @@ async def enqueue_download_job(client: Client, message: Message, task: dict, sel
     if active_count < MAX_CONCURRENT_DOWNLOADS:
         status_text = (
             f"⚡ <b>[Job #{job_id}] Kích hoạt tải ngay (Slot {active_count + 1}/{MAX_CONCURRENT_DOWNLOADS})!</b>\n"
-            f"🎬 <b>{html.escape(page_title[:50])}</b>\n"
-            f"📹 Luồng <b>[{idx + 1}]</b> với{q_label}{size_info}{trim_info}\n"
+            f"{media_icon} <b>{html.escape(page_title[:50])}</b>\n"
+            f"{stream_icon} Luồng <b>[{idx + 1}]</b> với{q_label}{size_info}{trim_info}\n"
             f"👉 Bấm nút bên dưới để hủy ngay tác vụ này."
         )
     else:
         status_text = (
             f"📥 <b>[Job #{job_id}] Đã thêm vào hàng đợi!</b> (Vị trí chờ: <b>#{queued_count + 1}</b>)\n"
-            f"🎬 <b>{html.escape(page_title[:50])}</b>\n"
-            f"📹 Luồng <b>[{idx + 1}]</b> với{q_label}{size_info}{trim_info}\n"
+            f"{media_icon} <b>{html.escape(page_title[:50])}</b>\n"
+            f"{stream_icon} Luồng <b>[{idx + 1}]</b> với{q_label}{size_info}{trim_info}\n"
             f"⏳ Sẽ tự động tải ngay khi có 1 trong 2 luồng đang tải hoàn tất.\n"
             f"👉 Bấm nút bên dưới để hủy ngay tác vụ này."
         )
@@ -2294,10 +2406,11 @@ async def run_pipeline_job(job: DownloadJob):
             dest_title = "Saved Messages" if str(target_dest) == "me" else f"Kênh/Chat ({target_dest})"
 
         job.state = "WAITING_UPLOAD"
+        media_icon = "🎵" if job.is_audio_only else "🎬"
         try:
             await job.status_msg.edit_text(
                 f"⏳ <b>[Job #{job.job_id}] Tải về máy chủ hoàn tất!</b>\n"
-                f"🎬 <b>{html.escape(final_title[:50])}</b>\n"
+                f"{media_icon} <b>{html.escape(final_title[:50])}</b>\n"
                 f"⏳ Đang xếp hàng đợi lượt upload lên {dest_title}...",
                 reply_markup=cancel_markup
             )
@@ -2329,7 +2442,7 @@ async def run_pipeline_job(job: DownloadJob):
                 tracker = UploadTracker(job.status_msg, job_id=job.job_id, cancel_check=is_cancelled)
 
                 if job.is_audio_only:
-                    duration = int(get_media_duration(file_path))
+                    duration = int(get_media_duration(file_path) or 0)
                     caption = f"{hashtags}{trim_badge}\n🔗 <code>{html.escape(source_url)}</code>{part_suffix}"
                     parsed_u = urlparse(source_url)
                     performer = parsed_u.netloc or "Audio"
@@ -2411,9 +2524,10 @@ async def run_pipeline_job(job: DownloadJob):
 
             trim_done_line = f"✂️ <b>Phân đoạn:</b> <code>{job.trim_start} ➔ {job.trim_end}</code>\n" if (job.trim_start and job.trim_end) else ""
 
+            media_icon = "🎵" if job.is_audio_only else "🎬"
             await job.status_msg.edit_text(
                 f"🎉 <b>[Job #{job.job_id}] Đã lưu thành công vào {dest_title}!</b>\n"
-                f"🎬 <b>{html.escape(clean_title)}</b>\n"
+                f"{media_icon} <b>{html.escape(clean_title)}</b>\n"
                 f"{trim_done_line}"
                 f"🏷 {hashtags}\n"
                 f"📦 Dung lượng: <code>{size_text}</code> | <code>{len(file_paths)} file</code>\n"

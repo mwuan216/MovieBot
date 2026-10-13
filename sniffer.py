@@ -75,7 +75,8 @@ AD_DOMAINS = [
     "google-analytics", "doubleclick", "googletagservices", "googlesyndication",
     "clarity.ms", "adnxs", "popads", "propellerads", "adsterra", "exoclick",
     "trafficjunky", "syndication", "histats", "hotjar", "growcdnssedge",
-    "stripchats", "myavlive", "marzaent", "greentrafsa", "topcams", "tsyndicate"
+    "stripchats", "myavlive", "marzaent", "greentrafsa", "topcams", "tsyndicate",
+    "sacdnssedge", "whitetrafsa", "bkcdn", "nettrck", "luugy", "creative."
 ]
 
 _PLAYWRIGHT_SEMAPHORE = None
@@ -739,6 +740,146 @@ def extract_movie_loader_site(page_url: str) -> dict:
     }
 
 
+def extract_recordplay(embed_url: str, parent_title: str = "", referer: str = None) -> dict:
+    """Trích xuất luồng video từ embed player RecordPlay / StreamHG (ví dụ recordplay.biz)"""
+    user_agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
+    headers = {
+        'User-Agent': user_agent,
+        'Referer': referer or embed_url,
+    }
+    req = urllib.request.Request(embed_url, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            html_text = resp.read().decode('utf-8', errors='ignore')
+    except Exception:
+        return None
+
+    # Tìm Dean Edwards packer
+    pattern = r"eval\(function\(p,a,c,k,e,[rd]\)\{.+?return p\}\('(.*?)',(\d+),(\d+),'(.*?)'\.split\('\|'\)"
+    m = re.search(pattern, html_text, re.DOTALL)
+    if not m:
+        return None
+
+    p, a, c, k = m.groups()
+    unpacked = unpack_dean_edwards(p, int(a), int(c), k)
+
+    dur_m = re.search(r'duration:\s*[\"\']?([\d.]+)[\"\']?', unpacked)
+    duration = int(float(dur_m.group(1))) if dur_m else 0
+
+    img_m = re.search(r'image:\s*[\"\']([^\"\']+)[\"\']', unpacked)
+    thumbnail = img_m.group(1) if img_m else ""
+
+    t_m = re.search(r'<title>(.*?)</title>', html_text, re.I)
+    title = parent_title or (t_m.group(1) if t_m else "Video")
+    title = html.unescape(title)
+
+    links_m = re.search(r'var links\s*=\s*(\{.*?\});', unpacked)
+    if not links_m:
+        return None
+
+    try:
+        links_dict = json.loads(links_m.group(1))
+    except Exception:
+        links_dict = {}
+
+    parsed_embed = urlparse(embed_url)
+    embed_origin = f"{parsed_embed.scheme}://{parsed_embed.netloc}"
+
+    working_m3u8 = None
+    qualities = []
+    quality_sizes = {}
+
+    for k_name in ['hls4', 'hls2', 'hls3'] + list(links_dict.keys()):
+        cand_url = links_dict.get(k_name)
+        if not cand_url or cand_url == working_m3u8:
+            continue
+        try:
+            s_req = urllib.request.Request(
+                cand_url,
+                headers={
+                    'User-Agent': user_agent,
+                    'Referer': embed_url,
+                    'Origin': embed_origin
+                }
+            )
+            with urllib.request.urlopen(s_req, timeout=5) as s_resp:
+                m3u8_text = s_resp.read().decode('utf-8', errors='ignore')
+                if "#EXTM3U" in m3u8_text:
+                    working_m3u8 = cand_url
+                    qualities, quality_sizes = parse_m3u8_info(m3u8_text, duration)
+                    break
+        except Exception:
+            continue
+
+    if not working_m3u8:
+        # Fallback: Lấy luồng master HLS tốt nhất trực tiếp từ player config nếu probe CDN bị chậm/timeout
+        working_m3u8 = links_dict.get('hls2') or links_dict.get('hls4') or links_dict.get('hls3')
+        if not working_m3u8 and links_dict:
+            working_m3u8 = list(links_dict.values())[0]
+
+    if not working_m3u8:
+        return None
+
+    if not qualities:
+        # Trích xuất qualityLabels từ JS unpacked: {'744': '1080p', '362': '720p', '178': '480p'}
+        ql_m = re.search(r'[\'"]qualityLabels[\'"]\s*:\s*(\{.*?\})', unpacked)
+        if ql_m:
+            try:
+                ql_dict = json.loads(ql_m.group(1))
+                qualities = list(dict.fromkeys(ql_dict.values()))
+            except Exception:
+                pass
+        if not qualities:
+            qualities = ["1080p", "720p", "480p"]
+
+    return {
+        "title": title,
+        "thumbnail": thumbnail,
+        "duration": duration,
+        "streams": [{
+            "url": working_m3u8,
+            "type": "RecordPlay (HLS .m3u8)",
+            "referer": embed_url,
+            "origin": embed_origin,
+            "cookie": "",
+            "qualities": qualities,
+            "quality_sizes": quality_sizes,
+            "file_size": 0,
+            "duration": duration
+        }]
+    }
+
+
+def extract_embed_iframes(page_url: str) -> dict:
+    """Fast-path bóc tách các trang nhúng video qua iframe (RecordPlay, StreamHG, Pornavhd, v.v.)"""
+    if "recordplay.biz/e/" in page_url:
+        return extract_recordplay(page_url)
+
+    user_agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
+    req = urllib.request.Request(page_url, headers={'User-Agent': user_agent})
+    try:
+        with urllib.request.urlopen(req, timeout=7) as resp:
+            page_html = resp.read().decode('utf-8', errors='ignore')
+    except Exception:
+        return None
+
+    parent_title = ""
+    t_m = re.search(r'<title>(.*?)</title>', page_html, re.I)
+    if t_m:
+        parent_title = html.unescape(t_m.group(1)).strip()
+        parent_title = re.sub(r'\s*[-|–]\s*(?:Pornavhd|PORNAVHD).*$', '', parent_title).strip()
+
+    # Tìm iframe recordplay.biz
+    rp_m = re.search(r'<iframe[^>]+src=["\'](https?://(?:www\.)?recordplay\.biz/e/[^"\']+)["\']', page_html, re.I)
+    if rp_m:
+        embed_u = rp_m.group(1)
+        res = extract_recordplay(embed_u, parent_title=parent_title, referer=page_url)
+        if res:
+            return res
+
+    return None
+
+
 def extract_with_ytdlp(url: str):
     """
     Fast-path: Thử trích xuất bằng yt-dlp đối với các nền tảng phổ biến
@@ -853,7 +994,15 @@ async def sniff_video_streams(page_url: str, timeout_sec: int = 15) -> dict:
     except Exception:
         pass
 
-    # 3. Deep-sniff với Playwright
+    # 4. Fast-path các trang nhúng iframe / player (recordplay.biz, pornavhd,...)
+    try:
+        embed_res = await loop.run_in_executor(None, extract_embed_iframes, page_url)
+        if embed_res and embed_res.get("streams"):
+            return embed_res
+    except Exception:
+        pass
+
+    # 5. Deep-sniff với Playwright
     parsed_input = urlparse(page_url)
     page_origin = f"{parsed_input.scheme}://{parsed_input.netloc}"
 
@@ -938,11 +1087,15 @@ async def sniff_video_streams(page_url: str, timeout_sec: int = 15) -> dict:
             is_audio = any(path.endswith(a_ext) for a_ext in AUDIO_EXTENSIONS) or 'audio/' in c_type
 
             if (is_m3u8 or is_mp4 or is_audio) and not any(ad in req_url.lower() for ad in AD_DOMAINS):
-                seen_urls.add(req_url)
                 req_headers = response.request.headers
                 cl_header = response.headers.get("content-length")
                 file_size = int(cl_header) if cl_header and cl_header.isdigit() else 0
 
+                # Bỏ qua clip video direct nhỏ hơn 10MB (thường là video quảng cáo autoplay)
+                if is_mp4 and 0 < file_size < 10 * 1024 * 1024:
+                    return
+
+                seen_urls.add(req_url)
                 qualities = []
                 quality_sizes = {}
                 raw_body = ""
@@ -1016,12 +1169,16 @@ async def sniff_video_streams(page_url: str, timeout_sec: int = 15) -> dict:
                         await frame.evaluate("""() => {
                             const playBtns = document.querySelectorAll(
                                 '.play-btn, .vjs-big-play-button, .jw-display-icon-container, ' +
+                                '.jw-display-icon-display, #vplayer, .jwplayer, ' +
                                 'button[aria-label="Play"], .plyr__control--overlaid, .art-state, ' +
                                 '.video-placeholder, #jsReadyPlay, .video-icon__play, .movieLoader, ' +
                                 '.audio-player, .mejs-playpause-button, button[class*="play"], ' +
                                 'main, .play-wrapper, [class*="play"], [id*="play"]'
                             );
                             playBtns.forEach(b => { try { b.click(); } catch(e) {} });
+                            if (window.jwplayer && typeof window.jwplayer === 'function') {
+                                try { window.jwplayer().play(); } catch(e) {}
+                            }
                             const vids = document.querySelectorAll('video, audio');
                             vids.forEach(v => { try { v.muted = true; v.play().catch(() => {}); } catch(e){} });
                         }""")
@@ -1104,8 +1261,8 @@ async def sniff_video_streams(page_url: str, timeout_sec: int = 15) -> dict:
 
         valid_streams.append(s)
 
-    # Nếu sau khi lọc còn luồng thì cập nhật, nếu không giữ lại tránh rỗng
-    final_streams = valid_streams if valid_streams else captured_streams
+    # Chỉ giữ lại các luồng hợp lệ đã vượt qua bộ lọc quảng cáo
+    final_streams = valid_streams
 
     # Đồng bộ thời lượng lớn nhất vào tất cả các luồng hợp lệ
     for s in final_streams:
