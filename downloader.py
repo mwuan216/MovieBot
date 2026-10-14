@@ -322,9 +322,9 @@ def trim_video(file_path: str, start_time: str, end_time: str) -> str:
 
 
 
-def convert_to_mp3(file_path: str) -> str:
+def convert_to_mp3(file_path: str, title: str = None, artist: str = None) -> str:
     """
-    Trích xuất hoặc chuyển đổi file media sang MP3 192k.
+    Trích xuất hoặc chuyển đổi file media sang MP3 192k với ID3 tags chuẩn.
     """
     if not file_path or not os.path.exists(file_path):
         return file_path
@@ -338,9 +338,13 @@ def convert_to_mp3(file_path: str) -> str:
         "-vn",
         "-acodec", "libmp3lame",
         "-ab", "192k",
-        "-ar", "44100",
-        out_mp3
+        "-ar", "44100"
     ]
+    if title:
+        cmd.extend(["-metadata", f"title={title}"])
+    if artist:
+        cmd.extend(["-metadata", f"artist={artist}"])
+    cmd.append(out_mp3)
     try:
         res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
         if res.returncode == 0 and os.path.exists(out_mp3) and os.path.getsize(out_mp3) > 0:
@@ -555,8 +559,10 @@ def download_stream(stream_url: str, referer_url: str, origin_url: str = "", coo
 
             bar = make_progress_bar(percent)
             range_info = f"\n✂️ Đoạn tải: <code>{format_time(start_sec)} ➔ {format_time(end_sec)}</code>" if has_range else ""
+            item_type = "âm thanh / MP3" if is_audio_only else "video"
+            icon = "🎵" if is_audio_only else "⬇️"
             text = (
-                f"⬇️ <b>Đang tải {'phân đoạn ' if has_range else ''}video về máy chủ...</b>{range_info}\n"
+                f"{icon} <b>Đang tải {'phân đoạn ' if has_range else ''}{item_type} về máy chủ...</b>{range_info}\n"
                 f"<code>{bar}</code>\n"
                 f"📊 Đã tải: <code>{down_mb:.1f} MB</code> / <code>{tot_mb:.1f} MB</code>\n"
                 f"⚡ Tốc độ: <code>{speed_mb:.2f} MB/s</code> | ⏱ Còn lại: <code>{eta_str}</code>\n"
@@ -565,10 +571,16 @@ def download_stream(stream_url: str, referer_url: str, origin_url: str = "", coo
 
             progress_callback(text)
         elif status == 'finished':
-            progress_callback(
-                "⚙️ <b>Đang ghép nối file hoàn chỉnh (FFmpeg)...</b>\n"
-                "⏳ Quá trình này có thể mất vài giây đến vài chục giây tùy kích thước."
-            )
+            if is_audio_only:
+                progress_callback(
+                    "🎵 <b>Đang trích xuất và chuyển đổi sang MP3 192k (FFmpeg)...</b>\n"
+                    "⏳ Quá trình này có thể mất vài giây."
+                )
+            else:
+                progress_callback(
+                    "⚙️ <b>Đang ghép nối file hoàn chỉnh (FFmpeg)...</b>\n"
+                    "⏳ Quá trình này có thể mất vài giây đến vài chục giây tùy kích thước."
+                )
 
     # Cross-platform aria2c: local bin folder or system PATH
     aria2_path = None
@@ -733,7 +745,7 @@ def download_stream(stream_url: str, referer_url: str, origin_url: str = "", coo
 
         if progress_callback:
             progress_callback("🎵 <b>Đang chuyển đổi sang định dạng MP3 192k (FFmpeg)...</b>")
-        merged_file = convert_to_mp3(merged_file)
+        merged_file = convert_to_mp3(merged_file, title=title or output_name)
     else:
         # Cắt phân đoạn nếu có yêu cầu TRƯỚC KHI tối ưu MP4 để xử lý cực nhanh (chỉ xử lý đúng đoạn cần cắt)
         if has_range and os.path.exists(merged_file):

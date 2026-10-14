@@ -247,9 +247,11 @@ def build_reply_keyboard() -> ReplyKeyboardMarkup:
 
 
 class UploadTracker:
-    def __init__(self, message: Message, job_id: int, cancel_check=None):
+    def __init__(self, message: Message, job_id: int, cancel_check=None, dest_title: str = "Saved Messages", is_audio: bool = False):
         self.message = message
         self.job_id = job_id
+        self.dest_title = dest_title
+        self.is_audio = is_audio
         self.last_update = 0.0
         self.last_bytes = 0
         self.cancel_check = cancel_check
@@ -281,10 +283,12 @@ class UploadTracker:
         eta_str = format_time(eta_sec)
 
         cancel_markup = get_job_cancel_markup(self.job_id)
+        media_label = "Audio MP3" if self.is_audio else "video"
+        media_icon = "🎵" if self.is_audio else "📤"
 
         try:
             await self.message.edit_text(
-                f"📤 <b>[Job #{self.job_id}] Đang tải lên Saved Messages...</b>\n"
+                f"{media_icon} <b>[Job #{self.job_id}] Đang tải {media_label} lên {self.dest_title}...</b>\n"
                 f"<code>{bar}</code>\n"
                 f"📊 Đã gửi: <code>{cur_mb:.1f} MB</code> / <code>{tot_mb:.1f} MB</code>\n"
                 f"⚡ Tốc độ: <code>{speed_mb:.2f} MB/s</code> | ⏱ Còn lại: <code>{eta_str}</code>\n"
@@ -1792,7 +1796,7 @@ def build_sniff_text_and_markup(task: dict) -> tuple[str, InlineKeyboardMarkup]:
 
         if current_mode == "mp3":
             stream_icon = "🎵"
-            lines.append(f"{stream_icon} <b>Luồng [{idx}]</b> (<code>{s['type']}</code>) — <code>{stream_file[:25]}</code>")
+            lines.append(f"{stream_icon} <b>Luồng [{idx}]</b> (<code>Audio MP3</code>) — <code>{stream_file[:25]}</code>")
             if duration > 0:
                 mp3_sz = format_bytes(int(192 * 1000 / 8 * duration))
                 lines.append(f"   ▫️ <b>Định dạng:</b> <code>MP3 Audio (192kbps)</code> | <b>Dung lượng:</b> <code>~{mp3_sz}</code>")
@@ -1934,10 +1938,16 @@ async def process_url(client: Client, message: Message, page_url: str):
             file_size = result.get("file_size", 0) if isinstance(result, dict) else 0
 
             if not streams:
-                await status.edit_text(
-                    "❌ <b>Không tìm thấy luồng phát video khả dụng nào.</b>\n"
-                    "💡 Vui lòng kiểm tra lại link hoặc trang có yêu cầu đăng nhập/CAPTCHA."
-                )
+                if current_mode == "mp3":
+                    await status.edit_text(
+                        "❌ <b>Không tìm thấy nguồn âm thanh / video nào để tách MP3.</b>\n"
+                        "💡 Vui lòng kiểm tra lại link hoặc trang có yêu cầu đăng nhập/CAPTCHA."
+                    )
+                else:
+                    await status.edit_text(
+                        "❌ <b>Không tìm thấy luồng phát video khả dụng nào.</b>\n"
+                        "💡 Vui lòng kiểm tra lại link hoặc trang có yêu cầu đăng nhập/CAPTCHA."
+                    )
                 return
 
             task_data = {
@@ -2439,13 +2449,20 @@ async def run_pipeline_job(job: DownloadJob):
                     raise DownloadCancelledException()
 
                 part_suffix = f" (Part {idx}/{total_parts})" if total_parts > 1 else ""
-                tracker = UploadTracker(job.status_msg, job_id=job.job_id, cancel_check=is_cancelled)
+                tracker = UploadTracker(job.status_msg, job_id=job.job_id, cancel_check=is_cancelled, dest_title=dest_title, is_audio=job.is_audio_only)
 
                 if job.is_audio_only:
                     duration = int(get_media_duration(file_path) or 0)
                     caption = f"{hashtags}{trim_badge}\n🔗 <code>{html.escape(source_url)}</code>{part_suffix}"
                     parsed_u = urlparse(source_url)
                     performer = parsed_u.netloc or "Audio"
+                    audio_thumb = created_thumb if (created_thumb and os.path.exists(created_thumb)) else None
+
+                    safe_filename = re.sub(r'[\\/*?:"<>|]', '_', clean_title).strip()
+                    if part_suffix:
+                        safe_filename = f"{safe_filename}{part_suffix}"
+                    audio_filename = f"{safe_filename}.mp3"
+
                     upload_kwargs = {
                         "chat_id": target_dest,
                         "audio": file_path,
@@ -2453,7 +2470,8 @@ async def run_pipeline_job(job: DownloadJob):
                         "title": clean_title[:60],
                         "performer": performer,
                         "duration": duration,
-                        "thumb": created_thumb,
+                        "thumb": audio_thumb,
+                        "file_name": audio_filename,
                         "progress": tracker.callback
                     }
                     if target_thread_id is not None:
@@ -2473,6 +2491,11 @@ async def run_pipeline_job(job: DownloadJob):
                         created_thumb = generate_thumbnail(file_path, job.thumb_path, duration)
                     caption = f"🎬 <b>{html.escape(clean_title)}</b>{trim_badge}\n{hashtags}\n🔗 <code>{html.escape(source_url)}</code>{part_suffix}"
 
+                    safe_video_name = re.sub(r'[\\/*?:"<>|]', '_', clean_title).strip()
+                    if part_suffix:
+                        safe_video_name = f"{safe_video_name}{part_suffix}"
+                    video_filename = f"{safe_video_name}.mp4"
+
                     upload_kwargs = {
                         "chat_id": target_dest,
                         "video": file_path,
@@ -2481,6 +2504,7 @@ async def run_pipeline_job(job: DownloadJob):
                         "width": width,
                         "height": height,
                         "thumb": created_thumb,
+                        "file_name": video_filename,
                         "supports_streaming": True,
                         "progress": tracker.callback
                     }

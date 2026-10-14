@@ -44,18 +44,33 @@ sudo systemctl daemon-reload && sudo systemctl enable --now moviebot
 
 | Thao tác / Lệnh | Chức năng |
 | :--- | :--- |
-| **Gửi Link trực tiếp** | Tự động quét và hiển thị menu chọn tải (720p, 480p, 360p, MP3) |
-| `/cut <start> <end>` | Tải nhanh phân đoạn (VD: `/cut 10:00 25:00` hoặc `/cut 1h10m 1h30m`) |
-| `/queue` hoặc `/q` | Xem tiến trình tải và danh sách hàng đợi |
+| **Gửi Link trực tiếp** | Tự động quét và hiển thị menu chọn tải thông minh (Video hoặc MP3 theo Mode) |
+| `🎬 Movie Mode` / `🎵 MP3 Mode` | Chuyển đổi nhanh giữa chế độ tải Video đầy đủ hoặc chỉ tách Audio MP3 (192kbps) |
+| `✂️ Cắt phân đoạn` | Tải nhanh phân đoạn tùy chọn (User click ✂️ -> chọn chất lượng -> nhập thời gian -> xử lý) |
+| `/cut <start> <end>` | Cắt nhanh phân đoạn trực tiếp bằng lệnh (VD: `/cut 10:00 25:00` hoặc `/cut 1h10m 1h30m`) |
+| `/queue` hoặc `/q` | Xem tiến trình tải và danh sách hàng đợi bất đồng bộ |
 | `/cancel_1` hoặc Nút bấm | Hủy tác vụ đang tải |
 | `/cancel_all` | Hủy toàn bộ hàng đợi |
 | `/dest <me/ID_kênh>` | Chọn nơi lưu: `/dest me` (Saved Messages) hoặc `/dest -100xxxxxxxxxx` |
+| `/sync_vid` | Đồng bộ / Forward video tự động từ kênh/topic cũ sang topic mới |
 | `/status` | Kiểm tra tài nguyên máy (CPU, RAM, Ổ cứng) |
 | `/clean` | Dọn rác và file tạm trong ổ đĩa |
 | `/id` | Xem ID nhóm, kênh hoặc tài khoản |
 | `/cookies` | Xem trạng thái kho Cookie vượt tường lửa |
 
 ---
+
+## 🌟 TÍNH NĂNG NỔI BẬT GẦN ĐÂY
+
+- 🚀 **Hàng đợi bất đồng bộ & Khử nghẽn RAM**: Xử lý mượt mà khi nhận liên tiếp nhiều link mà không gây đơ lag hay tràn bộ nhớ.
+- 🎵 **Chế độ MP3 chuyên sâu**:
+  - Tự động gán metadata ID3 (Title, Artist, Cover Art / Thumbnail).
+  - Đặt tên file chuẩn (`file_name.mp3`) để khi lưu về điện thoại/máy tính giữ nguyên tên gốc, không bị Telegram đổi thành dãy số ngẫu nhiên.
+- 🎬 **Chế độ Movie nâng cao**:
+  - Lọc bỏ tự động các luồng rác/quảng cáo dung lượng nhỏ (< 10MB).
+  - Đặt tên file video (`.mp4`) kèm thumbnail hiển thị trực quan và hỗ trợ streaming.
+- ✂️ **Giao diện Cắt nhanh tối giản**: Tích hợp nút icon ✂️ trực tiếp trong danh sách luồng, thao tác mượt mà và trực quan.
+- 📂 **Hỗ trợ Telegram Supergroup Forum & Topics**: Tùy biến linh hoạt lưu trữ video/audio vào từng Topic chuyên biệt.
 
 ---
 
