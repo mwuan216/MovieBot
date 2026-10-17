@@ -183,7 +183,8 @@ class DownloadJob:
     def __init__(self, job_id: int, chat_id: int, status_msg: Message, stream_info: dict,
                  quality: str = None, page_title: str = None, page_url: str = None,
                  thumb_url: str = None, is_audio_only: bool = False,
-                 trim_start: str = None, trim_end: str = None):
+                 trim_start: str = None, trim_end: str = None,
+                 part_index: int = 1, total_parts: int = 1):
         self.job_id = job_id
         self.chat_id = chat_id
         self.status_msg = status_msg
@@ -195,6 +196,8 @@ class DownloadJob:
         self.is_audio_only = is_audio_only
         self.trim_start = trim_start
         self.trim_end = trim_end
+        self.part_index = part_index
+        self.total_parts = total_parts
         self.created_at = time.time()
         self.download_started_at = None
         self.download_ended_at = None
@@ -2115,7 +2118,8 @@ async def cmd_direct_url(client: Client, message: Message):
 async def enqueue_download_job(client: Client, message: Message, task: dict, selected: dict, idx: int,
                                quality: str = None, is_audio_only: bool = False,
                                trim_start: str = None, trim_end: str = None,
-                               reuse_message: bool = False):
+                               reuse_message: bool = False,
+                               part_index: int = 1, total_parts: int = 1):
     """Tạo DownloadJob và đưa vào hàng đợi song song thông minh"""
     global JOB_COUNTER
     chat_id = message.chat.id
@@ -2148,6 +2152,7 @@ async def enqueue_download_job(client: Client, message: Message, task: dict, sel
         size_info = f" (<code>~{sz}</code>)" if sz else ""
 
     page_title = task.get("title", "Video")
+    part_badge = f" [Đoạn {part_index}/{total_parts}]" if total_parts > 1 else ""
 
     trim_info = ""
     if trim_start and trim_end:
@@ -2155,7 +2160,7 @@ async def enqueue_download_job(client: Client, message: Message, task: dict, sel
         e_sec = parse_time_to_seconds(trim_end)
         seg_dur = (e_sec - s_sec) if (s_sec is not None and e_sec is not None and e_sec > s_sec) else 0
         dur_info = f" ({format_duration(seg_dur)})" if seg_dur > 0 else ""
-        trim_info = f"\n✂️ Cắt phân đoạn: <code>{trim_start} -> {trim_end}</code>{dur_info}"
+        trim_info = f"\n✂️ Cắt phân đoạn{part_badge}: <code>{trim_start} -> {trim_end}</code>{dur_info}"
 
     active_count = len([j for j in ACTIVE_JOBS.values() if not j.is_cancelled() and j.state != "COMPLETED"])
     queued_count = sum(1 for j in ALL_JOBS.values() if j.state == "QUEUED" and not j.is_cancelled())
@@ -2165,14 +2170,14 @@ async def enqueue_download_job(client: Client, message: Message, task: dict, sel
     if active_count < MAX_CONCURRENT_DOWNLOADS:
         status_text = (
             f"⚡ <b>[Job #{job_id}] Kích hoạt tải ngay (Slot {active_count + 1}/{MAX_CONCURRENT_DOWNLOADS})!</b>\n"
-            f"{media_icon} <b>{html.escape(page_title[:50])}</b>\n"
+            f"{media_icon} <b>{html.escape(page_title[:50])}</b>{part_badge}\n"
             f"{stream_icon} Luồng <b>[{idx + 1}]</b> với{q_label}{size_info}{trim_info}\n"
             f"👉 Bấm nút bên dưới để hủy ngay tác vụ này."
         )
     else:
         status_text = (
             f"📥 <b>[Job #{job_id}] Đã thêm vào hàng đợi!</b> (Vị trí chờ: <b>#{queued_count + 1}</b>)\n"
-            f"{media_icon} <b>{html.escape(page_title[:50])}</b>\n"
+            f"{media_icon} <b>{html.escape(page_title[:50])}</b>{part_badge}\n"
             f"{stream_icon} Luồng <b>[{idx + 1}]</b> với{q_label}{size_info}{trim_info}\n"
             f"⏳ Sẽ tự động tải ngay khi có 1 trong 2 luồng đang tải hoàn tất.\n"
             f"👉 Bấm nút bên dưới để hủy ngay tác vụ này."
@@ -2189,7 +2194,9 @@ async def enqueue_download_job(client: Client, message: Message, task: dict, sel
         thumb_url=task.get("thumbnail") or selected.get("thumbnail"),
         is_audio_only=is_audio_only,
         trim_start=trim_start,
-        trim_end=trim_end
+        trim_end=trim_end,
+        part_index=part_index,
+        total_parts=total_parts
     )
     ALL_JOBS[job_id] = job
 
@@ -2309,79 +2316,127 @@ async def cmd_get(client: Client, message: Message):
                                is_audio_only=is_audio_only, trim_start=trim_start, trim_end=trim_end)
 
 
-def parse_cut_parameters(text: str, num_streams: int = 1) -> tuple:
+def parse_multi_cut_parameters(text: str, num_streams: int = 1) -> tuple:
     """
-    Phân tích các đối số cắt phân đoạn từ chuỗi văn bản.
+    Phân tích một hoặc nhiều phân đoạn cắt từ văn bản người dùng.
     Hỗ trợ các định dạng cực kỳ linh hoạt:
     - /cut 20p00 40p50 720
-    - 20p00 40p50 720
-    - 20p00-40p50 720
-    - 10:00 25:00 1080p
-    - 1 20p00 40p50 720
-    - 20p00 40p50 mp3
-    - 10.00 25.00
-    - 1h10p 1h30p 720
-    Trả về: (idx, s_sec, e_sec, quality, is_audio_only, error_msg)
+    - 10p00 20p00, 35p00 45p30
+    - 10p00-20p00, 35p00-45p30 720
+    - 10:00 20:00; 35:00 45:30
+    - 1 10p00 20p00, 35p00 45p30 720
+    - 10p00 20p00, 35p00 45p30 mp3
+    - Xuống dòng:
+      10p00 20p00
+      35p00 45p30
+    Trả về: (idx, segments_list, global_quality, is_audio_only, error_msg)
+    trong đó segments_list = [{"start": s_sec, "end": e_sec, "quality": q}, ...]
     """
     clean_text = text.strip() if text else ""
     if clean_text.startswith("/cut"):
         clean_text = re.sub(r"^/cut(?:@\w+)?\s*", "", clean_text).strip()
 
     if not clean_text:
-        return None, None, None, None, False, "EMPTY"
+        return None, [], None, False, "EMPTY"
 
-    idx = 0
-    quality = None
     is_audio_only = False
-    time_candidates = []
+    global_quality = None
+    idx = 0
 
-    # Chuẩn hóa các dấu phân cách khoảng: ' - ', ' – ', ' — ', ' ~ ', ' to ' thành khoảng trắng
-    normalized = re.sub(r"([^\s])\s*[-–—~]\s*([^\s])", r"\1 \2", clean_text)
-    normalized = re.sub(r"\s+to\s+", " ", normalized, flags=re.IGNORECASE)
+    has_delimiter = any(d in clean_text for d in (",", ";", "\n"))
 
-    tokens = normalized.split()
+    if has_delimiter:
+        raw_parts = [p.strip() for p in re.split(r"[,;\n]+", clean_text) if p.strip()]
+    else:
+        raw_parts = [clean_text]
 
-    for tok in tokens:
-        t_low = tok.lower().strip(",;()")
-        if not t_low:
-            continue
+    # Quét nhanh tìm stream index (nếu số đầu tiên là 1..num_streams đứng riêng)
+    first_part_tokens = raw_parts[0].split()
+    if first_part_tokens and first_part_tokens[0].isdigit() and len(first_part_tokens[0]) <= 2:
+        val = int(first_part_tokens[0])
+        if 1 <= val <= num_streams:
+            idx = val - 1
+            raw_parts[0] = " ".join(first_part_tokens[1:])
 
-        # 1. Âm thanh MP3
-        if t_low in ("mp3", "audio", "nhac", "sound"):
-            is_audio_only = True
-            continue
+    cleaned_parts = []
+    for part in raw_parts:
+        tokens = part.split()
+        rem_tokens = []
+        for tok in tokens:
+            t_low = tok.lower().strip(",;()")
+            if t_low in ("mp3", "audio", "nhac", "sound"):
+                is_audio_only = True
+                continue
+            if re.match(r"^(?:2160|1440|1080|720|480|360|240)p?$", t_low):
+                global_quality = t_low.replace("p", "")
+                continue
+            if t_low in ("4k", "2k", "fhd", "hd", "sd"):
+                q_map = {"4k": "2160", "2k": "1440", "fhd": "1080", "hd": "720", "sd": "480"}
+                global_quality = q_map.get(t_low)
+                continue
+            rem_tokens.append(tok)
+        if rem_tokens:
+            cleaned_parts.append(" ".join(rem_tokens))
 
-        # 2. Chất lượng video: 720, 720p, 1080, 1080p, 480, 360, 4k, 2k, fhd, hd...
-        if re.match(r"^(?:2160|1440|1080|720|480|360|240)p?$", t_low):
-            quality = t_low.replace("p", "")
-            continue
-        if t_low in ("4k", "2k", "fhd", "hd", "sd"):
-            q_map = {"4k": "2160", "2k": "1440", "fhd": "1080", "hd": "720", "sd": "480"}
-            quality = q_map.get(t_low)
-            continue
-        if t_low.endswith("p") and t_low[:-1].isdigit():
-            quality = t_low[:-1]
-            continue
+    segments = []
 
-        # 3. Thứ tự luồng video (ví dụ '1' hoặc '2') khi chưa có time_candidates
-        if t_low.isdigit() and 1 <= int(t_low) <= num_streams and not time_candidates and len(t_low) <= 2:
-            idx = int(t_low) - 1
-            continue
+    if has_delimiter:
+        for p_idx, part in enumerate(cleaned_parts, start=1):
+            norm = re.sub(r"([^\s])\s*[-–—~]\s*([^\s])", r"\1 \2", part)
+            norm = re.sub(r"\s+to\s+", " ", norm, flags=re.IGNORECASE)
 
-        # 4. Kiểm tra có phải mốc thời gian không
-        parsed_sec = parse_time_to_seconds(t_low)
-        if parsed_sec is not None:
-            time_candidates.append(parsed_sec)
+            p_times = []
+            for tok in norm.split():
+                parsed = parse_time_to_seconds(tok)
+                if parsed is not None:
+                    p_times.append(parsed)
 
-    if len(time_candidates) < 2:
-        return None, None, None, None, False, "Vui lòng cung cấp cả thời gian bắt đầu và kết thúc!\nVí dụ: <code>/cut 20p00 40p50 720</code> hoặc <code>/cut 10:00 25:00</code>"
+            if len(p_times) < 2:
+                return None, [], None, False, f"Đoạn #{p_idx} (<code>{part}</code>) thiếu mốc thời gian bắt đầu hoặc kết thúc!"
 
-    s_sec = time_candidates[0]
-    e_sec = time_candidates[1]
+            s_sec, e_sec = p_times[0], p_times[1]
+            if s_sec >= e_sec:
+                return None, [], None, False, f"Đoạn #{p_idx} (<code>{format_time(s_sec)} ➔ {format_time(e_sec)}</code>): Thời gian bắt đầu phải nhỏ hơn kết thúc!"
 
-    if s_sec >= e_sec:
-        return None, None, None, None, False, f"Thời gian bắt đầu (<code>{format_time(s_sec)}</code>) phải nhỏ hơn thời gian kết thúc (<code>{format_time(e_sec)}</code>)!"
+            segments.append({"start": s_sec, "end": e_sec, "quality": global_quality})
+    else:
+        single_str = cleaned_parts[0] if cleaned_parts else ""
+        norm = re.sub(r"([^\s])\s*[-–—~]\s*([^\s])", r"\1 \2", single_str)
+        norm = re.sub(r"\s+to\s+", " ", norm, flags=re.IGNORECASE)
 
+        all_times = []
+        for tok in norm.split():
+            parsed = parse_time_to_seconds(tok)
+            if parsed is not None:
+                all_times.append(parsed)
+
+        if len(all_times) < 2:
+            return None, [], None, False, "Vui lòng cung cấp cả thời gian bắt đầu và kết thúc!\nVí dụ: <code>/cut 20p00 40p50 720</code> hoặc <code>/cut 10p00 20p00, 35p00 45p30</code>"
+
+        if len(all_times) % 2 != 0:
+            return None, [], None, False, f"Số lượng mốc thời gian bị lẻ ({len(all_times)} mốc). Mỗi đoạn cần 1 cặp bắt đầu và kết thúc!"
+
+        for i in range(0, len(all_times), 2):
+            s_sec = all_times[i]
+            e_sec = all_times[i + 1]
+            seg_num = (i // 2) + 1
+            if s_sec >= e_sec:
+                return None, [], None, False, f"Đoạn #{seg_num} (<code>{format_time(s_sec)} ➔ {format_time(e_sec)}</code>): Thời gian bắt đầu phải nhỏ hơn kết thúc!"
+            segments.append({"start": s_sec, "end": e_sec, "quality": global_quality})
+
+    if not segments:
+        return None, [], None, False, "Không tìm thấy đoạn thời gian hợp lệ nào để cắt."
+
+    return idx, segments, global_quality, is_audio_only, None
+
+
+def parse_cut_parameters(text: str, num_streams: int = 1) -> tuple:
+    """Tương thích ngược: phân tích 1 đoạn đầu tiên."""
+    idx, segs, quality, is_audio_only, err = parse_multi_cut_parameters(text, num_streams)
+    if err:
+        return None, None, None, None, False, err
+    s_sec = segs[0]["start"]
+    e_sec = segs[0]["end"]
     return idx, s_sec, e_sec, quality, is_audio_only, None
 
 
@@ -2403,22 +2458,25 @@ async def cmd_cut(client: Client, message: Message):
         await message.reply_text("❌ Không có luồng khả dụng.")
         return
 
-    idx, s_sec, e_sec, quality, is_audio_only, err = parse_cut_parameters(message.text, len(streams))
+    idx, segments, quality, is_audio_only, err = parse_multi_cut_parameters(message.text, len(streams))
 
     if err == "EMPTY":
         duration = task.get("duration", 0)
         dur_str = f" (Độ dài: <code>{format_time(duration)}</code>)" if duration > 0 else ""
         await message.reply_text(
-            f"💡 <b>Cú pháp chọn đoạn tải video{dur_str}:</b>\n"
-            f"• <code>/cut &lt;start&gt; &lt;end&gt; [chất lượng]</code>\n"
-            f"  Ví dụ siêu nhanh: <code>/cut 20p00 40p50 720</code> hoặc <code>/cut 10:00 25:00 1080p</code>\n"
-            f"• <code>/cut &lt;start-end&gt; [chất lượng]</code>\n"
-            f"  Ví dụ: <code>/cut 20p00-40p50 720</code> hoặc <code>/cut 10:00-25:00</code>\n"
-            f"• <code>/cut &lt;start&gt; &lt;end&gt; mp3</code> (Tách Audio MP3 phân đoạn)\n"
+            f"💡 <b>Cú pháp cắt phân đoạn video{dur_str}:</b>\n"
+            f"• <code>/cut &lt;start&gt; &lt;end&gt; [chất lượng]</code> (Cắt 1 đoạn)\n"
+            f"  Ví dụ: <code>/cut 20p00 40p50 720</code> hoặc <code>/cut 10:00 25:00 1080p</code>\n"
+            f"• <code>/cut &lt;start1&gt; &lt;end1&gt;, &lt;start2&gt; &lt;end2&gt; [chất lượng]</code> (<b>Cắt NHIỀU đoạn cùng lúc</b>)\n"
+            f"  Ví dụ: <code>/cut 10p00 20p00, 35p00 45p30 720</code>\n"
+            f"• <code>/cut &lt;start1-end1&gt;, &lt;start2-end2&gt;</code>\n"
+            f"  Ví dụ: <code>/cut 10p00-20p00, 35p00-45p30</code>\n"
+            f"• <code>/cut &lt;start1&gt; &lt;end1&gt;, &lt;start2&gt; &lt;end2&gt; mp3</code> (Tách Audio MP3 nhiều đoạn)\n"
             f"• <code>/cut &lt;luồng&gt; &lt;start&gt; &lt;end&gt; [chất lượng]</code>\n"
             f"  Ví dụ: <code>/cut 1 20p00 40p50 720</code>\n\n"
-            f"👉 <i>Mẹo: Bạn có thể <b>Reply trực tiếp tin nhắn video</b> rồi gõ thẳng: <code>20p00 40p50 720</code> mà không cần gõ lệnh!</i>\n"
-            f"<i>(Hỗ trợ các định dạng: 20p00, 40p50, 1h20p, 10:00, 10.00, 45s...)</i>"
+            f"👉 <i>Mẹo: Bạn có thể <b>Reply trực tiếp tin nhắn video</b> rồi gõ thẳng:</i>\n"
+            f"<code>10p00 20p00, 35p00 45p30</code> mà không cần gõ lệnh!\n"
+            f"⚡ <i>Hệ thống tự động tải song song tối đa và xếp hàng đợi an toàn bộ nhớ.</i>"
         )
         return
 
@@ -2427,11 +2485,26 @@ async def cmd_cut(client: Client, message: Message):
         return
 
     selected = streams[idx]
-    trim_start = format_time(s_sec)
-    trim_end = format_time(e_sec)
+    total_segs = len(segments)
 
-    await enqueue_download_job(client, message, task, selected, idx, quality=quality,
-                               is_audio_only=is_audio_only, trim_start=trim_start, trim_end=trim_end)
+    if total_segs > 1:
+        try:
+            await message.reply_text(
+                f"⚡ <b>Đã tiếp nhận {total_segs} phân đoạn cần cắt!</b>\n"
+                f"🚀 Đang đưa vào hàng đợi: tối đa {MAX_CONCURRENT_DOWNLOADS} đoạn tải song song, các đoạn tiếp theo tự động xếp hàng để đảm bảo an toàn bộ nhớ RAM & đĩa."
+            )
+        except Exception:
+            pass
+
+    for s_i, seg in enumerate(segments, start=1):
+        s_sec = seg["start"]
+        e_sec = seg["end"]
+        q = seg.get("quality") or quality
+        trim_start = format_time(s_sec)
+        trim_end = format_time(e_sec)
+        await enqueue_download_job(client, message, task, selected, idx, quality=q,
+                                   is_audio_only=is_audio_only, trim_start=trim_start, trim_end=trim_end,
+                                   part_index=s_i, total_parts=total_segs)
 
 
 @bot.on_message(ALLOWED_GROUP_FILTER & filters.reply & ~filters.command(["cut", "get", "anti", "sync_vid", "dest", "source", "clean", "status", "queue", "cookies"]))
@@ -2448,17 +2521,32 @@ async def handle_time_range_reply(client: Client, message: Message):
     if not streams:
         return
 
-    idx, s_sec, e_sec, quality, is_audio_only, err = parse_cut_parameters(raw_text, len(streams))
+    idx, segments, quality, is_audio_only, err = parse_multi_cut_parameters(raw_text, len(streams))
     if err:
-        # Nếu không phải cú pháp cắt thời gian hợp lệ, bỏ qua để không cản trở chat
+        # Nếu không phải cú pháp cắt thời gian hợp lệ, bỏ qua để không cản trở chat thông thường
         return
 
     selected = streams[idx]
-    trim_start = format_time(s_sec)
-    trim_end = format_time(e_sec)
+    total_segs = len(segments)
 
-    await enqueue_download_job(client, message, task, selected, idx, quality=quality,
-                               is_audio_only=is_audio_only, trim_start=trim_start, trim_end=trim_end)
+    if total_segs > 1:
+        try:
+            await message.reply_text(
+                f"⚡ <b>Đã tiếp nhận {total_segs} phân đoạn cần cắt!</b>\n"
+                f"🚀 Đang đưa vào hàng đợi: tối đa {MAX_CONCURRENT_DOWNLOADS} đoạn tải song song, các đoạn tiếp theo tự động xếp hàng để đảm bảo an toàn bộ nhớ RAM & đĩa."
+            )
+        except Exception:
+            pass
+
+    for s_i, seg in enumerate(segments, start=1):
+        s_sec = seg["start"]
+        e_sec = seg["end"]
+        q = seg.get("quality") or quality
+        trim_start = format_time(s_sec)
+        trim_end = format_time(e_sec)
+        await enqueue_download_job(client, message, task, selected, idx, quality=q,
+                                   is_audio_only=is_audio_only, trim_start=trim_start, trim_end=trim_end,
+                                   part_index=s_i, total_parts=total_segs)
 
 
 
@@ -2609,9 +2697,13 @@ async def run_pipeline_job(job: DownloadJob):
 
             trim_badge = ""
             if job.trim_start and job.trim_end:
-                clean_title = f"{clean_title} [{job.trim_start} - {job.trim_end}]"
+                if job.total_parts > 1:
+                    clean_title = f"{clean_title} [Đoạn {job.part_index}/{job.total_parts}: {job.trim_start} - {job.trim_end}]"
+                    trim_badge = f"\n✂️ <b>Phân đoạn [{job.part_index}/{job.total_parts}]:</b> <code>{job.trim_start} ➔ {job.trim_end}</code>"
+                else:
+                    clean_title = f"{clean_title} [{job.trim_start} - {job.trim_end}]"
+                    trim_badge = f"\n✂️ <b>Phân đoạn:</b> <code>{job.trim_start} ➔ {job.trim_end}</code>"
                 hashtags = f"{hashtags} #CatDoan"
-                trim_badge = f"\n✂️ <b>Phân đoạn:</b> <code>{job.trim_start} ➔ {job.trim_end}</code>"
 
             for idx, file_path in enumerate(file_paths, start=1):
                 if is_cancelled():
@@ -2715,7 +2807,12 @@ async def run_pipeline_job(job: DownloadJob):
             time_detail = f" ({' | '.join(time_parts)})" if time_parts else ""
             total_time_text = f"⏱ <b>Tổng thời gian:</b> <code>{format_duration(total_time)}</code>{time_detail}"
 
-            trim_done_line = f"✂️ <b>Phân đoạn:</b> <code>{job.trim_start} ➔ {job.trim_end}</code>\n" if (job.trim_start and job.trim_end) else ""
+            trim_done_line = ""
+            if job.trim_start and job.trim_end:
+                if job.total_parts > 1:
+                    trim_done_line = f"✂️ <b>Phân đoạn [{job.part_index}/{job.total_parts}]:</b> <code>{job.trim_start} ➔ {job.trim_end}</code>\n"
+                else:
+                    trim_done_line = f"✂️ <b>Phân đoạn:</b> <code>{job.trim_start} ➔ {job.trim_end}</code>\n"
 
             media_icon = "🎵" if job.is_audio_only else "🎬"
             await job.status_msg.edit_text(
