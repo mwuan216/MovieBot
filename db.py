@@ -4,94 +4,97 @@ from urllib.parse import urlparse
 
 DB_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "user_vault.db")
 
+def get_connection():
+    """Tạo kết nối SQLite có timeout và hỗ trợ truy cập an toàn giữa các luồng"""
+    conn = sqlite3.connect(DB_FILE, timeout=15)
+    return conn
+
 def init_db():
-    conn = sqlite3.connect(DB_FILE)
-    cursor = conn.cursor()
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS sources (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id INTEGER NOT NULL,
-            alias TEXT NOT NULL,
-            referer_url TEXT NOT NULL,
-            is_active INTEGER DEFAULT 0,
-            UNIQUE(user_id, alias)
-        )
-    """)
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS download_history (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id INTEGER NOT NULL,
-            title TEXT,
-            file_size_bytes INTEGER DEFAULT 0,
-            downloaded_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-    """)
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS settings (
-            key TEXT PRIMARY KEY,
-            value TEXT
-        )
-    """)
-    conn.commit()
-    conn.close()
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("PRAGMA journal_mode=WAL;")
+        cursor.execute("PRAGMA synchronous=NORMAL;")
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS sources (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                alias TEXT NOT NULL,
+                referer_url TEXT NOT NULL,
+                is_active INTEGER DEFAULT 0,
+                UNIQUE(user_id, alias)
+            )
+        """)
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS download_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                title TEXT,
+                file_size_bytes INTEGER DEFAULT 0,
+                downloaded_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY,
+                value TEXT
+            )
+        """)
+        # Indexes tối ưu truy vấn
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_sources_user ON sources(user_id);")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_history_user_date ON download_history(user_id, downloaded_at);")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_history_date ON download_history(downloaded_at);")
 
 
 def add_source(user_id: int, alias: str, referer_url: str):
-    conn = sqlite3.connect(DB_FILE)
-    cursor = conn.cursor()
-    cursor.execute("""
-        INSERT INTO sources (user_id, alias, referer_url, is_active)
-        VALUES (?, ?, ?, 0)
-        ON CONFLICT(user_id, alias) DO UPDATE SET referer_url=excluded.referer_url
-    """, (user_id, alias.strip().lower(), referer_url.strip()))
-    conn.commit()
-    conn.close()
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            INSERT INTO sources (user_id, alias, referer_url, is_active)
+            VALUES (?, ?, ?, 0)
+            ON CONFLICT(user_id, alias) DO UPDATE SET referer_url=excluded.referer_url
+        """, (user_id, alias.strip().lower(), referer_url.strip()))
+        conn.commit()
 
 def list_sources(user_id: int):
-    conn = sqlite3.connect(DB_FILE)
-    cursor = conn.cursor()
-    cursor.execute("""
-        SELECT alias, referer_url, is_active FROM sources
-        WHERE user_id = ? ORDER BY id DESC
-    """, (user_id,))
-    rows = cursor.fetchall()
-    conn.close()
-    return [{"alias": r[0], "referer_url": r[1], "is_active": bool(r[2])} for r in rows]
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT alias, referer_url, is_active FROM sources
+            WHERE user_id = ? ORDER BY id DESC
+        """, (user_id,))
+        rows = cursor.fetchall()
+        return [{"alias": r[0], "referer_url": r[1], "is_active": bool(r[2])} for r in rows]
 
 def delete_source(user_id: int, alias: str) -> bool:
-    conn = sqlite3.connect(DB_FILE)
-    cursor = conn.cursor()
-    cursor.execute("DELETE FROM sources WHERE user_id = ? AND alias = ?", (user_id, alias.strip().lower()))
-    changed = cursor.rowcount > 0
-    conn.commit()
-    conn.close()
-    return changed
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("DELETE FROM sources WHERE user_id = ? AND alias = ?", (user_id, alias.strip().lower()))
+        changed = cursor.rowcount > 0
+        conn.commit()
+        return changed
 
 def set_active_source(user_id: int, alias: str) -> bool:
-    conn = sqlite3.connect(DB_FILE)
-    cursor = conn.cursor()
-    cursor.execute("UPDATE sources SET is_active = 0 WHERE user_id = ?", (user_id,))
-    cursor.execute("UPDATE sources SET is_active = 1 WHERE user_id = ? AND alias = ?", (user_id, alias.strip().lower()))
-    changed = cursor.rowcount > 0
-    conn.commit()
-    conn.close()
-    return changed
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("UPDATE sources SET is_active = 0 WHERE user_id = ?", (user_id,))
+        cursor.execute("UPDATE sources SET is_active = 1 WHERE user_id = ? AND alias = ?", (user_id, alias.strip().lower()))
+        changed = cursor.rowcount > 0
+        conn.commit()
+        return changed
 
 def get_best_referer(user_id: int, stream_url: str) -> str:
-    conn = sqlite3.connect(DB_FILE)
-    cursor = conn.cursor()
+    with get_connection() as conn:
+        cursor = conn.cursor()
 
-    # 1. Kiểm tra nguồn đang kích hoạt chủ động
-    cursor.execute("SELECT referer_url FROM sources WHERE user_id = ? AND is_active = 1 LIMIT 1", (user_id,))
-    row = cursor.fetchone()
-    if row and row[0]:
-        conn.close()
-        return row[0]
+        # 1. Kiểm tra nguồn đang kích hoạt chủ động
+        cursor.execute("SELECT referer_url FROM sources WHERE user_id = ? AND is_active = 1 LIMIT 1", (user_id,))
+        row = cursor.fetchone()
+        if row and row[0]:
+            return row[0]
 
-    # 2. Kiểm tra xem domain của stream có khớp với bất kỳ nguồn nào đã lưu không
-    cursor.execute("SELECT alias, referer_url FROM sources WHERE user_id = ?", (user_id,))
-    all_sources = cursor.fetchall()
-    conn.close()
+        # 2. Kiểm tra xem domain của stream có khớp với bất kỳ nguồn nào đã lưu không
+        cursor.execute("SELECT alias, referer_url FROM sources WHERE user_id = ?", (user_id,))
+        all_sources = cursor.fetchall()
 
     parsed = urlparse(stream_url)
     stream_netloc = parsed.netloc.lower()
@@ -104,66 +107,62 @@ def get_best_referer(user_id: int, stream_url: str) -> str:
     return f"{parsed.scheme}://{parsed.netloc}/"
 
 def record_download(user_id: int, title: str, file_size_bytes: int):
-    conn = sqlite3.connect(DB_FILE)
-    cursor = conn.cursor()
-    cursor.execute("""
-        INSERT INTO download_history (user_id, title, file_size_bytes)
-        VALUES (?, ?, ?)
-    """, (user_id, title, file_size_bytes))
-    conn.commit()
-    conn.close()
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            INSERT INTO download_history (user_id, title, file_size_bytes)
+            VALUES (?, ?, ?)
+        """, (user_id, title, file_size_bytes))
+        conn.commit()
 
 def get_download_stats(user_id: int = None) -> dict:
-    conn = sqlite3.connect(DB_FILE)
-    cursor = conn.cursor()
+    with get_connection() as conn:
+        cursor = conn.cursor()
 
-    # Tổng cộng
-    if user_id:
-        cursor.execute("SELECT COUNT(*), COALESCE(SUM(file_size_bytes), 0) FROM download_history WHERE user_id = ?", (user_id,))
-    else:
-        cursor.execute("SELECT COUNT(*), COALESCE(SUM(file_size_bytes), 0) FROM download_history")
-    total_count, total_bytes = cursor.fetchone()
+        # Tổng cộng
+        if user_id:
+            cursor.execute("SELECT COUNT(*), COALESCE(SUM(file_size_bytes), 0) FROM download_history WHERE user_id = ?", (user_id,))
+        else:
+            cursor.execute("SELECT COUNT(*), COALESCE(SUM(file_size_bytes), 0) FROM download_history")
+        total_count, total_bytes = cursor.fetchone()
 
-    # Hôm nay
-    if user_id:
-        cursor.execute("""
-            SELECT COUNT(*), COALESCE(SUM(file_size_bytes), 0) FROM download_history
-            WHERE user_id = ? AND date(downloaded_at, 'localtime') = date('now', 'localtime')
-        """, (user_id,))
-    else:
-        cursor.execute("""
-            SELECT COUNT(*), COALESCE(SUM(file_size_bytes), 0) FROM download_history
-            WHERE date(downloaded_at, 'localtime') = date('now', 'localtime')
-        """)
-    today_count, today_bytes = cursor.fetchone()
+        # Hôm nay
+        if user_id:
+            cursor.execute("""
+                SELECT COUNT(*), COALESCE(SUM(file_size_bytes), 0) FROM download_history
+                WHERE user_id = ? AND date(downloaded_at, 'localtime') = date('now', 'localtime')
+            """, (user_id,))
+        else:
+            cursor.execute("""
+                SELECT COUNT(*), COALESCE(SUM(file_size_bytes), 0) FROM download_history
+                WHERE date(downloaded_at, 'localtime') = date('now', 'localtime')
+            """)
+        today_count, today_bytes = cursor.fetchone()
 
-    conn.close()
-    return {
-        "total_count": total_count,
-        "total_bytes": total_bytes,
-        "today_count": today_count,
-        "today_bytes": today_bytes,
-    }
+        return {
+            "total_count": total_count,
+            "total_bytes": total_bytes,
+            "today_count": today_count,
+            "today_bytes": today_bytes,
+        }
 
 
 def get_setting(key: str, default: str = None) -> str:
-    conn = sqlite3.connect(DB_FILE)
-    cursor = conn.cursor()
-    cursor.execute("SELECT value FROM settings WHERE key = ?", (key,))
-    row = cursor.fetchone()
-    conn.close()
-    return row[0] if row else default
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT value FROM settings WHERE key = ?", (key,))
+        row = cursor.fetchone()
+        return row[0] if row else default
 
 
 def set_setting(key: str, value: str):
-    conn = sqlite3.connect(DB_FILE)
-    cursor = conn.cursor()
-    cursor.execute("""
-        INSERT INTO settings (key, value) VALUES (?, ?)
-        ON CONFLICT(key) DO UPDATE SET value=excluded.value
-    """, (key, str(value).strip()))
-    conn.commit()
-    conn.close()
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            INSERT INTO settings (key, value) VALUES (?, ?)
+            ON CONFLICT(key) DO UPDATE SET value=excluded.value
+        """, (key, str(value).strip()))
+        conn.commit()
 
 
 def get_upload_destination() -> str:

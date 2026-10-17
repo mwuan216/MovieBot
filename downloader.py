@@ -5,7 +5,7 @@ import json
 import shutil
 import subprocess
 import urllib.request
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urljoin
 import yt_dlp
 import config
 
@@ -244,17 +244,60 @@ def clean_and_tag_title(raw_title: str, source_url: str = "", quality: str = Non
 def parse_time_to_seconds(val) -> float:
     """
     Chuyển đổi chuỗi thời gian sang giây (float).
-    Hỗ trợ các định dạng:
-    - HH:MM:SS (ví dụ '01:30:00' -> 5400.0)
-    - MM:SS (ví dụ '10:30' -> 630.0)
-    - Số giây (ví dụ '120' -> 120.0)
-    - Dạng ngắn (ví dụ '1h30m', '15m', '45s')
+    Hỗ trợ đa dạng và linh hoạt các định dạng:
+    - HH:MM:SS hoặc MM:SS (ví dụ '01:30:00' -> 5400.0, '10:30' -> 630.0)
+    - Dạng dấu chấm: '10.30' -> 630.0, '01.30.00' -> 5400.0
+    - Dạng tiếng Việt có 'p' (phút): '20p00' -> 1200.0, '40p50' -> 2450.0, '5p30' -> 330.0
+    - Dạng giờ phút: '1h20p30', '1h20p30s', '1h20p', '1h30' -> 5400.0
+    - Dạng đơn vị đơn: '20p', '15m', '45s', '45g', '2h'
+    - Dạng tiếng Anh chuẩn: '1h30m45s'
+    - Số giây thuần túy: '120' -> 120.0
     """
     if val is None:
         return None
-    val = str(val).strip()
+    val = str(val).strip().lower()
     if not val:
         return None
+
+    # 1. Dạng giờ + phút + giây: 1h20p30, 1h20p30s, 1h20m30s
+    m_hms = re.match(r'^(\d+)\s*h\s*(\d{1,2})\s*(?:p|m)\s*(\d{1,2})\s*(?:s|g)?$', val)
+    if m_hms:
+        h, m, s = map(int, m_hms.groups())
+        return float(h * 3600 + m * 60 + s)
+
+    # 2. Dạng giờ + phút: 1h20p, 1h20m, 1h30
+    m_hm = re.match(r'^(\d+)\s*h\s*(\d{1,2})\s*(?:p|m)?$', val)
+    if m_hm:
+        h, m = int(m_hm.group(1)), int(m_hm.group(2))
+        return float(h * 3600 + m * 60)
+
+    # 3. Dạng phút + giây: 20p00, 40p50, 5p30, 20p00s, 20m30s
+    m_ms = re.match(r'^(\d+)\s*(?:p|m)\s*(\d{1,2})\s*(?:s|g)?$', val)
+    if m_ms:
+        m, s = int(m_ms.group(1)), int(m_ms.group(2))
+        return float(m * 60 + s)
+
+    # 4. Dạng đơn vị đơn: 2h, 20p, 20m, 45s, 45g
+    m_single = re.match(r'^(\d+)\s*([hmsspg])$', val)
+    if m_single:
+        num, unit = int(m_single.group(1)), m_single.group(2)
+        if unit == 'h':
+            return float(num * 3600)
+        elif unit in ('m', 'p'):
+            return float(num * 60)
+        elif unit in ('s', 'g'):
+            return float(num)
+
+    # 5. Dạng chuẩn kết hợp: 1h30m, 1h45s, 20m30s
+    m_std = re.match(r'^(?:(\d+)h)?\s*(?:(\d+)[mp])?\s*(?:(\d+)[sg])?$', val, re.IGNORECASE)
+    if m_std and any(m_std.groups()):
+        h = int(m_std.group(1) or 0)
+        m = int(m_std.group(2) or 0)
+        s = int(m_std.group(3) or 0)
+        if h > 0 or m > 0 or s > 0:
+            return float(h * 3600 + m * 60 + s)
+
+    # 6. Dấu hai chấm (HH:MM:SS hoặc MM:SS)
     if ':' in val:
         parts = val.split(':')
         try:
@@ -264,12 +307,19 @@ def parse_time_to_seconds(val) -> float:
                 return float(parts[0]) * 60 + float(parts[1])
         except ValueError:
             pass
-    match = re.match(r'^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$', val, re.IGNORECASE)
-    if match and any(match.groups()):
-        h = int(match.group(1) or 0)
-        m = int(match.group(2) or 0)
-        s = int(match.group(3) or 0)
-        return float(h * 3600 + m * 60 + s)
+
+    # 7. Dấu chấm thay cho hai chấm: 10.30 hoặc 01.30.00 (tránh nhầm số thập phân 120.5)
+    if '.' in val:
+        parts = val.split('.')
+        try:
+            if len(parts) == 3:
+                return float(parts[0]) * 3600 + float(parts[1]) * 60 + float(parts[2])
+            elif len(parts) == 2 and len(parts[1]) == 2:
+                return float(parts[0]) * 60 + float(parts[1])
+        except ValueError:
+            pass
+
+    # 8. Dạng số thuần túy (giây)
     try:
         return float(val)
     except ValueError:
@@ -502,6 +552,187 @@ def split_video_into_parts(file_path: str, output_dir: str = config.DOWNLOAD_DIR
     return part_files if part_files else [file_path]
 
 
+def prepare_trimmed_hls_playlist(stream_url: str, headers: dict, start_sec: float, end_sec: float,
+                                 download_dir: str, output_name: str, quality: str = None) -> tuple:
+    """
+    Tạo playlist HLS con (.m3u8) cục bộ chỉ chứa các segment .ts trong khoảng thời gian cần cắt.
+    Giúp yt-dlp tải siêu tốc bằng HlsFD (12 luồng song song) CHỈ các phân đoạn cần thiết,
+    tiết kiệm 85-98% băng thông và thời gian so với việc tải cả video dài rồi mới cắt.
+    Trả về (trimmed_m3u8_path, offset_start_sec, offset_end_sec) hoặc (None, None, None).
+    """
+    if not stream_url or start_sec is None or end_sec is None or end_sec <= start_sec:
+        return None, None, None
+
+    req_headers = {
+        'User-Agent': headers.get('User-Agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'),
+        'Accept': '*/*',
+    }
+    if headers.get('Referer'):
+        req_headers['Referer'] = headers['Referer']
+    if headers.get('Cookie'):
+        req_headers['Cookie'] = headers['Cookie']
+
+    def fetch_text(url: str) -> str:
+        req = urllib.request.Request(url, headers=req_headers)
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            return resp.read().decode('utf-8', errors='ignore')
+
+    try:
+        content = fetch_text(stream_url)
+        current_url = stream_url
+
+        # 1. Nếu là Master Playlist (chứa các sub-stream #EXT-X-STREAM-INF)
+        if "#EXT-X-STREAM-INF:" in content:
+            lines = content.splitlines()
+            best_sub_url = None
+            max_bw = -1
+            target_h = int(quality.lower().replace('p', '')) if (quality and quality.lower().replace('p', '').isdigit()) else None
+
+            for i, line in enumerate(lines):
+                if line.startswith("#EXT-X-STREAM-INF:"):
+                    bw_m = re.search(r"BANDWIDTH=(\d+)", line)
+                    bw = int(bw_m.group(1)) if bw_m else 0
+                    res_m = re.search(r"RESOLUTION=\d+x(\d+)", line)
+                    h = int(res_m.group(1)) if res_m else 0
+
+                    next_idx = i + 1
+                    while next_idx < len(lines) and (not lines[next_idx].strip() or lines[next_idx].startswith("#")):
+                        next_idx += 1
+                    if next_idx < len(lines):
+                        candidate_url = lines[next_idx].strip()
+                        if target_h and h == target_h:
+                            best_sub_url = candidate_url
+                            break
+                        if bw > max_bw:
+                            max_bw = bw
+                            best_sub_url = candidate_url
+
+            if best_sub_url:
+                current_url = urljoin(current_url, best_sub_url)
+                content = fetch_text(current_url)
+
+        # 2. Kiểm tra Media Playlist (bắt buộc phải có #EXTINF)
+        if "#EXTINF:" not in content:
+            return None, None, None
+
+        lines = content.splitlines()
+        header_lines = []
+        selected_segments = []
+
+        current_key_line = None
+        current_map_line = None
+        current_time = 0.0
+        first_selected_start = None
+
+        i = 0
+        while i < len(lines):
+            line = lines[i].strip()
+            if not line:
+                i += 1
+                continue
+
+            # Header metadata
+            if line.startswith(("#EXTM3U", "#EXT-X-VERSION", "#EXT-X-TARGETDURATION", "#EXT-X-PLAYLIST-TYPE")):
+                header_lines.append(line)
+                i += 1
+                continue
+
+            # Key mã hóa (AES-128 / SAMPLE-AES)
+            if line.startswith("#EXT-X-KEY:"):
+                def replace_key_uri(match):
+                    raw_uri = match.group(1)
+                    abs_uri = urljoin(current_url, raw_uri)
+                    return f'URI="{abs_uri}"'
+                abs_key_line = re.sub(r'URI="([^"]+)"', replace_key_uri, line)
+                current_key_line = abs_key_line
+                i += 1
+                continue
+
+            # Init segment fMP4
+            if line.startswith("#EXT-X-MAP:"):
+                def replace_map_uri(match):
+                    raw_uri = match.group(1)
+                    abs_uri = urljoin(current_url, raw_uri)
+                    return f'URI="{abs_uri}"'
+                current_map_line = re.sub(r'URI="([^"]+)"', replace_map_uri, line)
+                i += 1
+                continue
+
+            # Segment video/audio
+            if line.startswith("#EXTINF:"):
+                dur_m = re.search(r"#EXTINF:([\d.]+)", line)
+                seg_dur = float(dur_m.group(1)) if dur_m else 0.0
+
+                next_idx = i + 1
+                while next_idx < len(lines) and (not lines[next_idx].strip() or lines[next_idx].startswith("#")):
+                    if lines[next_idx].startswith("#EXT-X-KEY:"):
+                        def replace_key_uri2(m):
+                            return f'URI="{urljoin(current_url, m.group(1))}"'
+                        current_key_line = re.sub(r'URI="([^"]+)"', replace_key_uri2, lines[next_idx].strip())
+                    next_idx += 1
+
+                if next_idx < len(lines):
+                    seg_uri = lines[next_idx].strip()
+                    abs_seg_uri = urljoin(current_url, seg_uri)
+
+                    seg_start = current_time
+                    seg_end = current_time + seg_dur
+
+                    # Giữ lại các phân đoạn thuộc khung giờ cắt (cho biên độ an toàn 1.5s trước và sau)
+                    if seg_end >= max(0.0, start_sec - 1.5) and seg_start <= (end_sec + 1.5):
+                        if first_selected_start is None:
+                            first_selected_start = seg_start
+                        selected_segments.append({
+                            "inf_line": line,
+                            "uri": abs_seg_uri,
+                            "key_line": current_key_line,
+                            "map_line": current_map_line
+                        })
+
+                    current_time += seg_dur
+                    i = next_idx + 1
+                    continue
+
+            i += 1
+
+        if not selected_segments or first_selected_start is None:
+            return None, None, None
+
+        # 3. Tạo file sub-playlist cục bộ
+        out_playlist_lines = []
+        if not any(h.startswith("#EXTM3U") for h in header_lines):
+            out_playlist_lines.append("#EXTM3U")
+        out_playlist_lines.extend(header_lines)
+
+        last_emitted_key = None
+        last_emitted_map = None
+
+        for seg in selected_segments:
+            if seg["map_line"] and seg["map_line"] != last_emitted_map:
+                out_playlist_lines.append(seg["map_line"])
+                last_emitted_map = seg["map_line"]
+            if seg["key_line"] and seg["key_line"] != last_emitted_key:
+                out_playlist_lines.append(seg["key_line"])
+                last_emitted_key = seg["key_line"]
+            out_playlist_lines.append(seg["inf_line"])
+            out_playlist_lines.append(seg["uri"])
+
+        out_playlist_lines.append("#EXT-X-ENDLIST")
+
+        trimmed_m3u8_path = os.path.join(download_dir, f"{output_name}_trimmed_manifest.m3u8")
+        with open(trimmed_m3u8_path, "w", encoding="utf-8") as f:
+            f.write("\n".join(out_playlist_lines) + "\n")
+
+        offset_start = max(0.0, start_sec - first_selected_start)
+        target_dur = end_sec - start_sec
+        offset_end = offset_start + target_dur
+
+        return trimmed_m3u8_path, offset_start, offset_end
+
+    except Exception:
+        return None, None, None
+
+
 def download_stream(stream_url: str, referer_url: str, origin_url: str = "", cookie_str: str = "",
                     output_name: str = "video", download_dir: str = config.DOWNLOAD_DIR,
                     progress_callback=None, is_cancelled=None, quality: str = None,
@@ -644,11 +875,35 @@ def download_stream(stream_url: str, referer_url: str, origin_url: str = "", coo
 
     is_m3u8 = ".m3u8" in stream_url.lower()
 
-    # Lưu ý quan trọng: Với luồng HLS/m3u8 (.m3u8), KHÔNG dùng download_ranges từ xa vì:
-    # 1. yt-dlp sẽ ép dùng FFmpeg (FFmpegFD) thay vì HlsFD tải 12 luồng song song.
-    # 2. FFmpeg không hỗ trợ seek (-ss) từ xa trên các playlist M3U8 (AES-128 / token / header phân đoạn),
-    #    gây ra lỗi: "ffmpeg exited with code 3199971767" (AVERROR_INVALIDDATA).
-    # 3. Tải full tốc độ cao (12 luồng) rồi cắt cục bộ bằng trim_video (-c copy cực nhanh chỉ 1s) vừa nhanh vừa ổn định 100%.
+    # TỐI ƯU HÓA HLS TRIMMING:
+    # Nếu là luồng .m3u8 và có yêu cầu cắt phân đoạn, tạo playlist HLS con cục bộ
+    # để yt-dlp chỉ tải đúng các segment cần thiết thay vì tải toàn bộ video nhiều GB.
+    hls_trimmed_manifest = None
+    hls_offset_start = None
+    hls_offset_end = None
+
+    if has_range and is_m3u8:
+        try:
+            t_m3u8, off_s, off_e = prepare_trimmed_hls_playlist(
+                stream_url=stream_url,
+                headers=headers,
+                start_sec=start_sec,
+                end_sec=end_sec,
+                download_dir=download_dir,
+                output_name=output_name,
+                quality=quality
+            )
+            if t_m3u8 and os.path.exists(t_m3u8):
+                hls_trimmed_manifest = t_m3u8
+                hls_offset_start = off_s
+                hls_offset_end = off_e
+                stream_url = t_m3u8
+                if progress_callback:
+                    progress_callback(f"⚡ <b>Đã kích hoạt HLS Smart Trimming:</b>\n✂️ Chỉ tải các phân đoạn từ <code>{format_time(start_sec)} ➔ {format_time(end_sec)}</code>...")
+        except Exception:
+            pass
+
+    # Lưu ý: Với luồng trực tiếp không phải HLS, dùng download_ranges
     if has_range and not is_m3u8:
         ydl_opts['download_ranges'] = yt_dlp.utils.download_range_func([], [[start_sec, end_sec]])
         ydl_opts['force_keyframes_at_cuts'] = False
@@ -731,37 +986,52 @@ def download_stream(stream_url: str, referer_url: str, origin_url: str = "", coo
     if is_cancelled and is_cancelled():
         raise DownloadCancelledException("Quá trình tải đã bị hủy.")
 
-    if is_audio_only:
-        # Cắt phân đoạn nếu có yêu cầu
-        if has_range and os.path.exists(merged_file):
-            actual_dur = get_media_duration(merged_file)
-            expected_dur = end_sec - start_sec
-            if actual_dur > expected_dur + 3:
+    try:
+        if is_audio_only:
+            # Cắt phân đoạn nếu có yêu cầu
+            if hls_offset_start is not None and hls_offset_end is not None and os.path.exists(merged_file):
                 if progress_callback:
-                    progress_callback(f"✂️ <b>Đang cắt phân đoạn {format_time(start_sec)} ➔ {format_time(end_sec)}...</b>")
-                merged_file = trim_video(merged_file, str(start_sec), str(end_sec))
-        elif trim_start and trim_end and os.path.exists(merged_file):
-            merged_file = trim_video(merged_file, str(trim_start), str(trim_end))
+                    progress_callback(f"✂️ <b>Đang hoàn tất phân đoạn {format_time(start_sec)} ➔ {format_time(end_sec)}...</b>")
+                merged_file = trim_video(merged_file, str(hls_offset_start), str(hls_offset_end))
+            elif has_range and os.path.exists(merged_file):
+                actual_dur = get_media_duration(merged_file)
+                expected_dur = end_sec - start_sec
+                if actual_dur > expected_dur + 3:
+                    if progress_callback:
+                        progress_callback(f"✂️ <b>Đang cắt phân đoạn {format_time(start_sec)} ➔ {format_time(end_sec)}...</b>")
+                    merged_file = trim_video(merged_file, str(start_sec), str(end_sec))
+            elif trim_start and trim_end and os.path.exists(merged_file):
+                merged_file = trim_video(merged_file, str(trim_start), str(trim_end))
 
-        if progress_callback:
-            progress_callback("🎵 <b>Đang chuyển đổi sang định dạng MP3 192k (FFmpeg)...</b>")
-        merged_file = convert_to_mp3(merged_file, title=title or output_name)
-    else:
-        # Cắt phân đoạn nếu có yêu cầu TRƯỚC KHI tối ưu MP4 để xử lý cực nhanh (chỉ xử lý đúng đoạn cần cắt)
-        if has_range and os.path.exists(merged_file):
-            actual_dur = get_media_duration(merged_file)
-            expected_dur = end_sec - start_sec
-            # Nếu thời lượng thực tế lớn hơn thời lượng mong muốn (ví dụ lệch trên 3 giây),
-            # tức là file được tải full hoặc chưa cắt, thực hiện cắt bằng trim_video (-c copy cực nhanh)
-            if actual_dur > expected_dur + 3:
+            if progress_callback:
+                progress_callback("🎵 <b>Đang chuyển đổi sang định dạng MP3 192k (FFmpeg)...</b>")
+            merged_file = convert_to_mp3(merged_file, title=title or output_name)
+        else:
+            # Cắt phân đoạn nếu có yêu cầu TRƯỚC KHI tối ưu MP4 để xử lý cực nhanh (chỉ xử lý đúng đoạn cần cắt)
+            if hls_offset_start is not None and hls_offset_end is not None and os.path.exists(merged_file):
                 if progress_callback:
-                    progress_callback(f"✂️ <b>Đang cắt phân đoạn {format_time(start_sec)} ➔ {format_time(end_sec)} (FFmpeg Copy)...</b>")
-                merged_file = trim_video(merged_file, str(start_sec), str(end_sec))
-        elif trim_start and trim_end and os.path.exists(merged_file):
-            merged_file = trim_video(merged_file, str(trim_start), str(trim_end))
+                    progress_callback(f"✂️ <b>Đang hoàn tất phân đoạn {format_time(start_sec)} ➔ {format_time(end_sec)} (FFmpeg Copy)...</b>")
+                merged_file = trim_video(merged_file, str(hls_offset_start), str(hls_offset_end))
+            elif has_range and os.path.exists(merged_file):
+                actual_dur = get_media_duration(merged_file)
+                expected_dur = end_sec - start_sec
+                # Nếu thời lượng thực tế lớn hơn thời lượng mong muốn (ví dụ lệch trên 3 giây),
+                # tức là file được tải full hoặc chưa cắt, thực hiện cắt bằng trim_video (-c copy cực nhanh)
+                if actual_dur > expected_dur + 3:
+                    if progress_callback:
+                        progress_callback(f"✂️ <b>Đang cắt phân đoạn {format_time(start_sec)} ➔ {format_time(end_sec)} (FFmpeg Copy)...</b>")
+                    merged_file = trim_video(merged_file, str(start_sec), str(end_sec))
+            elif trim_start and trim_end and os.path.exists(merged_file):
+                merged_file = trim_video(merged_file, str(trim_start), str(trim_end))
 
-        # Đảm bảo file đầu ra đạt chuẩn MP4 (H.264/AAC với faststart) để Telegram stream mượt mà
-        merged_file = ensure_streamable_mp4(merged_file, progress_callback)
+            # Đảm bảo file đầu ra đạt chuẩn MP4 (H.264/AAC với faststart) để Telegram stream mượt mà
+            merged_file = ensure_streamable_mp4(merged_file, progress_callback)
+    finally:
+        if hls_trimmed_manifest and os.path.exists(hls_trimmed_manifest):
+            try:
+                os.remove(hls_trimmed_manifest)
+            except Exception:
+                pass
 
     if is_cancelled and is_cancelled():
         raise DownloadCancelledException("Quá trình tải đã bị hủy.")

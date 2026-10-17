@@ -116,7 +116,7 @@ from pyrogram.types import (
 
 import config
 import db
-from sniffer import sniff_video_streams
+from sniffer import sniff_video_streams, cleanup_zombie_playwright_browsers, PlaywrightPool
 from downloader import (
     download_stream,
     make_progress_bar,
@@ -171,6 +171,12 @@ user = Client(
 CONTROL_CHATS = [-1004495574377, config.CONTROL_GROUP_ID]
 ALLOWED_GROUP_FILTER = filters.chat(CONTROL_CHATS) & ~filters.bot
 
+def is_authorized_admin(user_id: int) -> bool:
+    """Kiểm tra quyền Admin cho các lệnh nhạy cảm (/anti, /clean, /dest...)"""
+    if not config.ADMIN_USER_IDS:
+        return True
+    return bool(user_id and user_id in config.ADMIN_USER_IDS)
+
 
 class DownloadJob:
     """Đại diện cho một tác vụ tải phim trong hàng đợi"""
@@ -217,13 +223,75 @@ class DownloadJob:
 MAX_CONCURRENT_DOWNLOADS = 2
 MIN_FREE_DISK_GB = 4.0  # Phanh an toàn đĩa: Nếu ổ cứng còn dưới 4.0 GB thì tạm dừng mở thêm job song song
 
+class TTLCache(dict):
+    """Từ điển tự động hết hạn các mục sau ttl_seconds và giới hạn max_size để chống rò rỉ RAM"""
+    def __init__(self, max_size: int = 150, ttl_seconds: int = 3600):
+        super().__init__()
+        self.max_size = max_size
+        self.ttl_seconds = ttl_seconds
+        self._timestamps = {}
+
+    def __setitem__(self, key, value):
+        self._cleanup()
+        super().__setitem__(key, value)
+        self._timestamps[key] = time.time()
+        if len(self) > self.max_size:
+            oldest_key = min(self._timestamps, key=self._timestamps.get)
+            self.pop(oldest_key, None)
+
+    def __getitem__(self, key):
+        self._cleanup_key(key)
+        return super().__getitem__(key)
+
+    def get(self, key, default=None):
+        self._cleanup_key(key)
+        return super().get(key, default)
+
+    def __contains__(self, key):
+        self._cleanup_key(key)
+        return super().__contains__(key)
+
+    def pop(self, key, default=None):
+        self._timestamps.pop(key, None)
+        return super().pop(key, default)
+
+    def __len__(self):
+        self._cleanup()
+        return super().__len__()
+
+    def keys(self):
+        self._cleanup()
+        return super().keys()
+
+    def values(self):
+        self._cleanup()
+        return super().values()
+
+    def items(self):
+        self._cleanup()
+        return super().items()
+
+    def _cleanup_key(self, key):
+        if key in self._timestamps:
+            if time.time() - self._timestamps[key] > self.ttl_seconds:
+                self._timestamps.pop(key, None)
+                super().pop(key, None)
+
+    def _cleanup(self):
+        now = time.time()
+        expired = [k for k, t in self._timestamps.items() if now - t > self.ttl_seconds]
+        for k in expired:
+            self._timestamps.pop(k, None)
+            super().pop(k, None)
+
+
 UPLOAD_LOCK = asyncio.Lock()
 JOB_COUNTER = 0
 JOB_QUEUE = asyncio.Queue()
 ACTIVE_JOBS: dict[int, DownloadJob] = {}  # job_id -> DownloadJob (đang tải hoặc chờ upload)
 ALL_JOBS: dict[int, DownloadJob] = {}     # job_id -> DownloadJob (bao gồm cả trong hàng đợi)
-SNIFFED_TASKS = {}        # chat_id -> latest sniffed dict
-SNIFFED_TASKS_BY_MSG = {} # msg_id -> sniffed dict
+SNIFFED_TASKS = TTLCache(max_size=100, ttl_seconds=3600)        # chat_id -> latest sniffed dict (TTL 1h)
+SNIFFED_TASKS_BY_MSG = TTLCache(max_size=200, ttl_seconds=3600) # msg_id -> sniffed dict (TTL 1h)
 BOT_START_TIME = time.time()
 
 
@@ -232,6 +300,17 @@ def get_job_cancel_markup(job_id: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
         [InlineKeyboardButton(f"🛑 Hủy Job #{job_id}", callback_data=f"cancel_{job_id}")]
     ])
+
+
+async def auto_delete_message(msg: Message, delay_seconds: int = 30):
+    """Tự động xóa tin nhắn sau một khoảng thời gian để giữ nhóm chat luôn tinh gọn, tránh trôi tiến trình"""
+    if not msg:
+        return
+    try:
+        await asyncio.sleep(delay_seconds)
+        await msg.delete()
+    except Exception:
+        pass
 
 
 def build_reply_keyboard() -> ReplyKeyboardMarkup:
@@ -304,7 +383,8 @@ async def cancel_specific_job(message: Message, job_id: int):
     job = ALL_JOBS.get(job_id)
     if not job or job.is_cancelled():
         if message:
-            await message.reply_text(f"ℹ️ <b>[Job #{job_id}]</b> không tồn tại hoặc đã hoàn tất/hủy trước đó.")
+            ans = await message.reply_text(f"ℹ️ <b>[Job #{job_id}]</b> không tồn tại hoặc đã hoàn tất/hủy trước đó.")
+            asyncio.create_task(auto_delete_message(ans, delay_seconds=15))
         return
 
     job.cancel()
@@ -315,15 +395,17 @@ async def cancel_specific_job(message: Message, job_id: int):
                 f"🎬 <b>{html.escape(job.page_title[:50])}</b>",
                 reply_markup=None
             )
+            asyncio.create_task(auto_delete_message(job.status_msg, delay_seconds=15))
         except Exception:
             pass
 
     ACTIVE_JOBS.pop(job_id, None)
     if message:
-        await message.reply_text(
+        ans = await message.reply_text(
             f"🛑 <b>Đã hủy thành công [Job #{job_id}]!</b>\n"
             f"🎬 <b>{html.escape(job.page_title[:50])}</b>"
         )
+        asyncio.create_task(auto_delete_message(ans, delay_seconds=15))
 
 
 async def stop_or_cancel_all(message: Message):
@@ -340,14 +422,17 @@ async def stop_or_cancel_all(message: Message):
                     f"🎬 <b>{html.escape(j.page_title[:50])}</b>",
                     reply_markup=None
                 )
+                asyncio.create_task(auto_delete_message(j.status_msg, delay_seconds=15))
             except Exception:
                 pass
 
     ACTIVE_JOBS.clear()
     if stopped_count > 0:
-        await message.reply_text(f"🛑 <b>Đã hủy toàn bộ {stopped_count} tác vụ đang tải và trong hàng đợi!</b>")
+        ans = await message.reply_text(f"🛑 <b>Đã hủy toàn bộ {stopped_count} tác vụ đang tải và trong hàng đợi!</b>")
+        asyncio.create_task(auto_delete_message(ans, delay_seconds=15))
     else:
-        await message.reply_text("ℹ️ Không có tác vụ hay hàng đợi nào đang hoạt động.")
+        ans = await message.reply_text("ℹ️ Không có tác vụ hay hàng đợi nào đang hoạt động.")
+        asyncio.create_task(auto_delete_message(ans, delay_seconds=15))
 
 
 async def send_queue_status(message: Message):
@@ -434,7 +519,7 @@ async def cb_download_stream(client: Client, query: CallbackQuery):
     if not is_audio_only and quality_str and quality_str.lower() != "best":
         quality = quality_str.lower().replace("p", "").strip()
 
-    await enqueue_download_job(bot, query.message, task, selected, idx, quality=quality, is_audio_only=is_audio_only)
+    await enqueue_download_job(bot, query.message, task, selected, idx, quality=quality, is_audio_only=is_audio_only, reuse_message=True)
 
 
 @bot.on_callback_query(filters.regex(r"^cut_m_(\d+)$"))
@@ -581,7 +666,7 @@ async def cb_cut_download(client: Client, query: CallbackQuery):
 
     await query.answer(f"✂️ Đã thêm vào hàng đợi đoạn {trim_start} ➔ {trim_end}!", show_alert=False)
     await enqueue_download_job(bot, query.message, task, selected, idx, quality=quality,
-                               is_audio_only=is_audio_only, trim_start=trim_start, trim_end=trim_end)
+                               is_audio_only=is_audio_only, trim_start=trim_start, trim_end=trim_end, reuse_message=True)
 
 
 @bot.on_callback_query(filters.regex(r"^cut_c_(\d+)$"))
@@ -800,6 +885,13 @@ async def cmd_help(client: Client, message: Message):
 async def cmd_dest(client: Client, message: Message):
     cmd_parts = message.text.strip().split() if message.text else []
     
+    # Kiểm tra quyền nếu người dùng thực hiện thay đổi cấu hình nơi lưu
+    if len(cmd_parts) >= 2 and not message.text.startswith("🎯"):
+        sender_id = message.from_user.id if message.from_user else None
+        if sender_id and not is_authorized_admin(sender_id):
+            await message.reply_text("⛔ <b>Bạn không có quyền thay đổi cấu hình nơi lưu trữ.</b>")
+            return
+
     # Cú pháp đặt cụ thể topic: /dest movie <id>, /dest mp3 <id>, /dest photo <id>, /dest group <id>
     if len(cmd_parts) >= 3 and not message.text.startswith("🎯"):
         sub_cmd = cmd_parts[1].strip().lower()
@@ -1319,6 +1411,11 @@ async def cmd_antigravity(client: Client, message: Message):
     Kích hoạt Google Antigravity Agentic AI trực tiếp từ Telegram:
     Nhận prompt -> Tự động đọc codebase, viết code, sửa lỗi -> Kiểm tra cú pháp -> Tự động khởi động lại bot.
     """
+    sender_id = message.from_user.id if message.from_user else None
+    if sender_id and not is_authorized_admin(sender_id):
+        await message.reply_text("⛔ <b>Bạn không có quyền sử dụng lệnh quản trị AI này.</b>")
+        return
+
     if len(message.command) < 2:
         await message.reply_text(
             "🧠 <b>ANTIGRAVITY AI CODING ASSISTANT</b> 🚀\n"
@@ -1593,6 +1690,11 @@ async def cmd_status(client: Client, message: Message):
 
 @bot.on_message(ALLOWED_GROUP_FILTER & (filters.command("clean") | filters.regex(r"^🧹 Dọn rác$")))
 async def cmd_clean(client: Client, message: Message):
+    sender_id = message.from_user.id if message.from_user else None
+    if sender_id and not is_authorized_admin(sender_id):
+        await message.reply_text("⛔ <b>Bạn không có quyền dọn dẹp bộ nhớ đĩa hệ thống.</b>")
+        return
+
     cleaned_count = 0
     cleaned_bytes = 0
 
@@ -1614,12 +1716,17 @@ async def cmd_clean(client: Client, message: Message):
             except Exception:
                 pass
 
+    cleanup_zombie_playwright_browsers()
+
     freed_mb = cleaned_bytes / (1024 * 1024)
-    await message.reply_text(
-        f"🧹 <b>Đã dọn dẹp sạch sẽ bộ nhớ đệm!</b>\n"
+    ans = await message.reply_text(
+        f"🧹 <b>Đã dọn dẹp sạch sẽ bộ nhớ đệm và tiến trình browser!</b>\n"
         f"🗑 Đã xóa: <code>{cleaned_count}</code> file rác\n"
-        f"💾 Giải phóng: <code>{freed_mb:.2f} MB</code>"
+        f"💾 Giải phóng đĩa: <code>{freed_mb:.2f} MB</code>\n"
+        f"🧠 Đã giải phóng toàn bộ RAM trình duyệt chạy ngầm.\n\n"
+        f"🗑 <i>Thông báo này sẽ tự động xóa sau 15 giây.</i>"
     )
+    asyncio.create_task(auto_delete_message(ans, delay_seconds=15))
 
 
 @bot.on_message(ALLOWED_GROUP_FILTER & filters.command(["log", "logs"]))
@@ -1931,7 +2038,25 @@ async def process_url(client: Client, message: Message, page_url: str):
                     logger.error(f"Lỗi gửi tin nhắn sniff: {e}")
                     return
 
-            result = await sniff_video_streams(page_url)
+            try:
+                result = await asyncio.wait_for(sniff_video_streams(page_url, timeout_sec=20), timeout=30.0)
+            except asyncio.TimeoutError:
+                logger.warning(f"Timeout khi quét link: {page_url}")
+                fail_msg = await status.edit_text(
+                    "⏱ <b>Thời gian phân tích link vượt quá giới hạn (30s).</b>\n"
+                    "💡 Trang web phản hồi quá chậm hoặc chặn bot quét luồng.\n\n"
+                    "🗑 <i>Thông báo này sẽ tự động xóa sau 20 giây.</i>"
+                )
+                asyncio.create_task(auto_delete_message(fail_msg or status, delay_seconds=20))
+                return
+            except Exception as e:
+                logger.error(f"Lỗi khi quét link {page_url}: {e}")
+                fail_msg = await status.edit_text(
+                    f"❌ <b>Lỗi khi phân tích luồng:</b>\n<code>{html.escape(str(e)[:250])}</code>\n\n"
+                    "🗑 <i>Thông báo này sẽ tự động xóa sau 20 giây.</i>"
+                )
+                asyncio.create_task(auto_delete_message(fail_msg or status, delay_seconds=20))
+                return
             streams = result.get("streams", []) if isinstance(result, dict) else result
             title = result.get("title", "Video") if isinstance(result, dict) else "Video"
             duration = result.get("duration", 0) if isinstance(result, dict) else 0
@@ -1939,15 +2064,18 @@ async def process_url(client: Client, message: Message, page_url: str):
 
             if not streams:
                 if current_mode == "mp3":
-                    await status.edit_text(
+                    fail_msg = await status.edit_text(
                         "❌ <b>Không tìm thấy nguồn âm thanh / video nào để tách MP3.</b>\n"
-                        "💡 Vui lòng kiểm tra lại link hoặc trang có yêu cầu đăng nhập/CAPTCHA."
+                        "💡 Vui lòng kiểm tra lại link hoặc trang có yêu cầu đăng nhập/CAPTCHA.\n\n"
+                        "🗑 <i>Thông báo này sẽ tự động xóa sau 30 giây.</i>"
                     )
                 else:
-                    await status.edit_text(
+                    fail_msg = await status.edit_text(
                         "❌ <b>Không tìm thấy luồng phát video khả dụng nào.</b>\n"
-                        "💡 Vui lòng kiểm tra lại link hoặc trang có yêu cầu đăng nhập/CAPTCHA."
+                        "💡 Vui lòng kiểm tra lại link hoặc trang có yêu cầu đăng nhập/CAPTCHA.\n\n"
+                        "🗑 <i>Thông báo này sẽ tự động xóa sau 30 giây.</i>"
                     )
+                asyncio.create_task(auto_delete_message(fail_msg or status, delay_seconds=30))
                 return
 
             task_data = {
@@ -1986,7 +2114,8 @@ async def cmd_direct_url(client: Client, message: Message):
 
 async def enqueue_download_job(client: Client, message: Message, task: dict, selected: dict, idx: int,
                                quality: str = None, is_audio_only: bool = False,
-                               trim_start: str = None, trim_end: str = None):
+                               trim_start: str = None, trim_end: str = None,
+                               reuse_message: bool = False):
     """Tạo DownloadJob và đưa vào hàng đợi song song thông minh"""
     global JOB_COUNTER
     chat_id = message.chat.id
@@ -2064,7 +2193,19 @@ async def enqueue_download_job(client: Client, message: Message, task: dict, sel
     )
     ALL_JOBS[job_id] = job
 
-    status_msg = await message.reply_text(status_text, reply_markup=cancel_markup)
+    # Nếu được kích hoạt từ nút bấm Inline, chuyển đổi trực tiếp tin nhắn sniffing thành tin nhắn Job (không tạo thêm tin nhắn mới)
+    if reuse_message and message:
+        try:
+            await message.edit_text(status_text, reply_markup=cancel_markup)
+            status_msg = message
+        except Exception:
+            status_msg = await message.reply_text(status_text, reply_markup=cancel_markup)
+    else:
+        status_msg = await message.reply_text(status_text, reply_markup=cancel_markup)
+        # Nếu lệnh được reply từ tin nhắn sniff cũ, tự động dọn tin nhắn sniff cũ sau 2s để tránh rác
+        if getattr(message, "reply_to_message", None) and message.reply_to_message.id in SNIFFED_TASKS_BY_MSG:
+            asyncio.create_task(auto_delete_message(message.reply_to_message, delay_seconds=2))
+
     job.status_msg = status_msg
 
     await JOB_QUEUE.put(job)
@@ -2168,6 +2309,82 @@ async def cmd_get(client: Client, message: Message):
                                is_audio_only=is_audio_only, trim_start=trim_start, trim_end=trim_end)
 
 
+def parse_cut_parameters(text: str, num_streams: int = 1) -> tuple:
+    """
+    Phân tích các đối số cắt phân đoạn từ chuỗi văn bản.
+    Hỗ trợ các định dạng cực kỳ linh hoạt:
+    - /cut 20p00 40p50 720
+    - 20p00 40p50 720
+    - 20p00-40p50 720
+    - 10:00 25:00 1080p
+    - 1 20p00 40p50 720
+    - 20p00 40p50 mp3
+    - 10.00 25.00
+    - 1h10p 1h30p 720
+    Trả về: (idx, s_sec, e_sec, quality, is_audio_only, error_msg)
+    """
+    clean_text = text.strip() if text else ""
+    if clean_text.startswith("/cut"):
+        clean_text = re.sub(r"^/cut(?:@\w+)?\s*", "", clean_text).strip()
+
+    if not clean_text:
+        return None, None, None, None, False, "EMPTY"
+
+    idx = 0
+    quality = None
+    is_audio_only = False
+    time_candidates = []
+
+    # Chuẩn hóa các dấu phân cách khoảng: ' - ', ' – ', ' — ', ' ~ ', ' to ' thành khoảng trắng
+    normalized = re.sub(r"([^\s])\s*[-–—~]\s*([^\s])", r"\1 \2", clean_text)
+    normalized = re.sub(r"\s+to\s+", " ", normalized, flags=re.IGNORECASE)
+
+    tokens = normalized.split()
+
+    for tok in tokens:
+        t_low = tok.lower().strip(",;()")
+        if not t_low:
+            continue
+
+        # 1. Âm thanh MP3
+        if t_low in ("mp3", "audio", "nhac", "sound"):
+            is_audio_only = True
+            continue
+
+        # 2. Chất lượng video: 720, 720p, 1080, 1080p, 480, 360, 4k, 2k, fhd, hd...
+        if re.match(r"^(?:2160|1440|1080|720|480|360|240)p?$", t_low):
+            quality = t_low.replace("p", "")
+            continue
+        if t_low in ("4k", "2k", "fhd", "hd", "sd"):
+            q_map = {"4k": "2160", "2k": "1440", "fhd": "1080", "hd": "720", "sd": "480"}
+            quality = q_map.get(t_low)
+            continue
+        if t_low.endswith("p") and t_low[:-1].isdigit():
+            quality = t_low[:-1]
+            continue
+
+        # 3. Thứ tự luồng video (ví dụ '1' hoặc '2') khi chưa có time_candidates
+        if t_low.isdigit() and 1 <= int(t_low) <= num_streams and not time_candidates and len(t_low) <= 2:
+            idx = int(t_low) - 1
+            continue
+
+        # 4. Kiểm tra có phải mốc thời gian không
+        parsed_sec = parse_time_to_seconds(t_low)
+        if parsed_sec is not None:
+            time_candidates.append(parsed_sec)
+
+    if len(time_candidates) < 2:
+        return None, None, None, None, False, "Vui lòng cung cấp cả thời gian bắt đầu và kết thúc!\nVí dụ: <code>/cut 20p00 40p50 720</code> hoặc <code>/cut 10:00 25:00</code>"
+
+    s_sec = time_candidates[0]
+    e_sec = time_candidates[1]
+
+    if s_sec >= e_sec:
+        return None, None, None, None, False, f"Thời gian bắt đầu (<code>{format_time(s_sec)}</code>) phải nhỏ hơn thời gian kết thúc (<code>{format_time(e_sec)}</code>)!"
+
+    return idx, s_sec, e_sec, quality, is_audio_only, None
+
+
 @bot.on_message(ALLOWED_GROUP_FILTER & filters.command("cut"))
 async def cmd_cut(client: Client, message: Message):
     chat_id = message.chat.id
@@ -2186,63 +2403,27 @@ async def cmd_cut(client: Client, message: Message):
         await message.reply_text("❌ Không có luồng khả dụng.")
         return
 
-    args = message.command[1:] if hasattr(message, "command") and len(message.command) > 1 else []
-    if not args:
+    idx, s_sec, e_sec, quality, is_audio_only, err = parse_cut_parameters(message.text, len(streams))
+
+    if err == "EMPTY":
         duration = task.get("duration", 0)
         dur_str = f" (Độ dài: <code>{format_time(duration)}</code>)" if duration > 0 else ""
         await message.reply_text(
             f"💡 <b>Cú pháp chọn đoạn tải video{dur_str}:</b>\n"
-            f"• <code>/cut &lt;start&gt; &lt;end&gt;</code>\n"
-            f"  Ví dụ: <code>/cut 00:10:00 00:25:00</code> hoặc <code>/cut 10:00 25:00</code>\n"
-            f"• <code>/cut &lt;start&gt; &lt;end&gt; &lt;chất lượng&gt;</code>\n"
-            f"  Ví dụ: <code>/cut 10:00 25:00 720p</code>\n"
-            f"• <code>/cut &lt;luồng&gt; &lt;start&gt; &lt;end&gt;</code>\n"
-            f"  Ví dụ: <code>/cut 1 00:10:00 00:25:00</code>\n"
-            f"• <code>/cut &lt;start-end&gt;</code> (Ví dụ: <code>/cut 10:00-25:00</code>)\n\n"
-            f"<i>Bot sẽ chỉ tải đúng đoạn bạn chọn từ xa, tránh download toàn bộ video dài!</i>"
+            f"• <code>/cut &lt;start&gt; &lt;end&gt; [chất lượng]</code>\n"
+            f"  Ví dụ siêu nhanh: <code>/cut 20p00 40p50 720</code> hoặc <code>/cut 10:00 25:00 1080p</code>\n"
+            f"• <code>/cut &lt;start-end&gt; [chất lượng]</code>\n"
+            f"  Ví dụ: <code>/cut 20p00-40p50 720</code> hoặc <code>/cut 10:00-25:00</code>\n"
+            f"• <code>/cut &lt;start&gt; &lt;end&gt; mp3</code> (Tách Audio MP3 phân đoạn)\n"
+            f"• <code>/cut &lt;luồng&gt; &lt;start&gt; &lt;end&gt; [chất lượng]</code>\n"
+            f"  Ví dụ: <code>/cut 1 20p00 40p50 720</code>\n\n"
+            f"👉 <i>Mẹo: Bạn có thể <b>Reply trực tiếp tin nhắn video</b> rồi gõ thẳng: <code>20p00 40p50 720</code> mà không cần gõ lệnh!</i>\n"
+            f"<i>(Hỗ trợ các định dạng: 20p00, 40p50, 1h20p, 10:00, 10.00, 45s...)</i>"
         )
         return
 
-    idx = 0
-    quality = None
-    is_audio_only = False
-    time_args = []
-
-    for arg in args:
-        a_low = arg.lower()
-        if a_low == "mp3":
-            is_audio_only = True
-        elif re.match(r"^\d{3,4}p?$", a_low):
-            quality = a_low.replace("p", "")
-        elif arg.isdigit() and int(arg) <= len(streams) and not time_args:
-            idx = int(arg) - 1
-        elif "-" in arg and ":" in arg:
-            parts = re.split(r'[-–—~to]+', arg)
-            if len(parts) == 2:
-                time_args.extend(parts)
-        elif "-" in arg and any(c.isdigit() for c in arg) and not ":" in arg:
-            parts = arg.split("-")
-            if len(parts) == 2:
-                time_args.extend(parts)
-        elif ":" in arg or re.match(r'^(?:\d+h)?(?:\d+m)?(?:\d+s)?$', arg, re.I) or arg.replace(".", "").isdigit():
-            time_args.append(arg)
-
-    if len(time_args) < 2:
-        await message.reply_text(
-            "⚠️ Vui lòng cung cấp cả thời gian bắt đầu và kết thúc!\n"
-            "Ví dụ: <code>/cut 00:10:00 00:25:00</code> hoặc <code>/cut 10:00 25:00</code>"
-        )
-        return
-
-    s_sec = parse_time_to_seconds(time_args[0])
-    e_sec = parse_time_to_seconds(time_args[1])
-
-    if s_sec is None or e_sec is None:
-        await message.reply_text("❌ Định dạng thời gian không hợp lệ. Ví dụ đúng: <code>10:00 25:00</code> hoặc <code>00:10:00 00:25:00</code>")
-        return
-
-    if s_sec >= e_sec:
-        await message.reply_text("❌ Thời gian bắt đầu phải nhỏ hơn thời gian kết thúc!")
+    if err:
+        await message.reply_text(f"❌ {err}")
         return
 
     selected = streams[idx]
@@ -2253,42 +2434,30 @@ async def cmd_cut(client: Client, message: Message):
                                is_audio_only=is_audio_only, trim_start=trim_start, trim_end=trim_end)
 
 
-@bot.on_message(ALLOWED_GROUP_FILTER & filters.reply & filters.regex(r"^(\d{1,2}:\d{2}(?::\d{2})?|\d+[hm])\s*(?:[-–—~to\s]+)\s*(\d{1,2}:\d{2}(?::\d{2})?|\d+[hm])(?:\s+(\d{3,4}p?|mp3))?$"))
+@bot.on_message(ALLOWED_GROUP_FILTER & filters.reply & ~filters.command(["cut", "get", "anti", "sync_vid", "dest", "source", "clean", "status", "queue", "cookies"]))
 async def handle_time_range_reply(client: Client, message: Message):
     if not message.reply_to_message or message.reply_to_message.id not in SNIFFED_TASKS_BY_MSG:
         return
 
+    raw_text = (message.text or "").strip()
+    if not raw_text:
+        return
+
     task = SNIFFED_TASKS_BY_MSG[message.reply_to_message.id]
-    match = re.search(r"^(\d{1,2}:\d{2}(?::\d{2})?|\d+[hm])\s*(?:[-–—~to\s]+)\s*(\d{1,2}:\d{2}(?::\d{2})?|\d+[hm])(?:\s+(\d{3,4}p?|mp3))?$", message.text.strip())
-    if not match:
-        return
-
-    start_str = match.group(1)
-    end_str = match.group(2)
-    extra = match.group(3)
-
-    s_sec = parse_time_to_seconds(start_str)
-    e_sec = parse_time_to_seconds(end_str)
-    if s_sec is None or e_sec is None or s_sec >= e_sec:
-        return
-
-    quality = None
-    is_audio_only = False
-    if extra:
-        if extra.lower() == "mp3":
-            is_audio_only = True
-        else:
-            quality = extra.lower().replace("p", "")
-
     streams = task.get("streams", [])
     if not streams:
         return
 
-    selected = streams[0]
+    idx, s_sec, e_sec, quality, is_audio_only, err = parse_cut_parameters(raw_text, len(streams))
+    if err:
+        # Nếu không phải cú pháp cắt thời gian hợp lệ, bỏ qua để không cản trở chat
+        return
+
+    selected = streams[idx]
     trim_start = format_time(s_sec)
     trim_end = format_time(e_sec)
 
-    await enqueue_download_job(client, message, task, selected, 0, quality=quality,
+    await enqueue_download_job(client, message, task, selected, idx, quality=quality,
                                is_audio_only=is_audio_only, trim_start=trim_start, trim_end=trim_end)
 
 
@@ -2557,9 +2726,10 @@ async def run_pipeline_job(job: DownloadJob):
                 f"📦 Dung lượng: <code>{size_text}</code> | <code>{len(file_paths)} file</code>\n"
                 f"{total_time_text}\n"
                 f"🔗 Nguồn: <code>{html.escape(source_url)}</code>\n\n"
-                f"💡 Bot đang tự động xử lý tác vụ kế tiếp trong hàng đợi.",
+                f"🗑 <i>Thông báo này sẽ tự động xóa sau 30 giây để tránh trôi tin nhắn.</i>",
                 reply_markup=None
             )
+            asyncio.create_task(auto_delete_message(job.status_msg, delay_seconds=30))
 
     except (asyncio.CancelledError, DownloadCancelledException):
         job.state = "CANCELLED"
@@ -2568,9 +2738,11 @@ async def run_pipeline_job(job: DownloadJob):
             await job.status_msg.edit_text(
                 f"🛑 <b>[Job #{job.job_id}] Đã bị hủy bỏ thành công.</b>\n"
                 f"🎬 <b>{html.escape(job.page_title[:50])}</b>\n"
-                f"⏱ Đã chạy: <code>{format_duration(elapsed)}</code>",
+                f"⏱ Đã chạy: <code>{format_duration(elapsed)}</code>\n\n"
+                f"🗑 <i>Thông báo này sẽ tự động xóa sau 15 giây.</i>",
                 reply_markup=None
             )
+            asyncio.create_task(auto_delete_message(job.status_msg, delay_seconds=15))
         except Exception:
             pass
 
@@ -2588,9 +2760,11 @@ async def run_pipeline_job(job: DownloadJob):
         try:
             await job.status_msg.edit_text(
                 f"❌ <b>[Job #{job.job_id}] Gặp sự cố:</b>\n<code>{clean_err[:350]}</code>\n"
-                f"👉 Bạn có thể thử lại hoặc chọn luồng khác.",
+                f"👉 Bạn có thể thử lại hoặc chọn luồng khác.\n\n"
+                f"🗑 <i>Thông báo lỗi này sẽ tự động xóa sau 60 giây.</i>",
                 reply_markup=None
             )
+            asyncio.create_task(auto_delete_message(job.status_msg, delay_seconds=60))
         except Exception:
             pass
 
@@ -2727,6 +2901,8 @@ async def main():
                 except Exception:
                     pass
 
+    cleanup_zombie_playwright_browsers()
+
     await bot.start()
     await user.start()
     asyncio.create_task(queue_worker_loop())
@@ -2735,6 +2911,10 @@ async def main():
     await idle()
     await bot.stop()
     await user.stop()
+    try:
+        await PlaywrightPool.close()
+    except Exception:
+        pass
 
 
 if __name__ == "__main__":

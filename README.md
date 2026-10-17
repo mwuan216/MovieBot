@@ -47,7 +47,7 @@ sudo systemctl daemon-reload && sudo systemctl enable --now moviebot
 | **Gửi Link trực tiếp** | Tự động quét và hiển thị menu chọn tải thông minh (Video hoặc MP3 theo Mode) |
 | `🎬 Movie Mode` / `🎵 MP3 Mode` | Chuyển đổi nhanh giữa chế độ tải Video đầy đủ hoặc chỉ tách Audio MP3 (192kbps) |
 | `✂️ Cắt phân đoạn` | Tải nhanh phân đoạn tùy chọn (User click ✂️ -> chọn chất lượng -> nhập thời gian -> xử lý) |
-| `/cut <start> <end>` | Cắt nhanh phân đoạn trực tiếp bằng lệnh (VD: `/cut 10:00 25:00` hoặc `/cut 1h10m 1h30m`) |
+| `/cut <start> <end> [quality]` | Cắt nhanh phân đoạn siêu tốc: `/cut 20p00 40p50 720`, `/cut 10:00 25:00 1080p`, `/cut 20p00-40p50 mp3` hoặc Reply thẳng `20p00 40p50 720` |
 | `/queue` hoặc `/q` | Xem tiến trình tải và danh sách hàng đợi bất đồng bộ |
 | `/cancel_1` hoặc Nút bấm | Hủy tác vụ đang tải |
 | `/cancel_all` | Hủy toàn bộ hàng đợi |

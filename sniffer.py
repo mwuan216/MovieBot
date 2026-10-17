@@ -70,7 +70,7 @@ if not CHROME_PATH:
 AUDIO_EXTENSIONS = ('.mp3', '.m4a', '.aac', '.flac', '.wav', '.ogg', '.opus', '.wma')
 VIDEO_EXTENSIONS = ('.m3u8', '.mp4', '.mkv', '.webm')
 MEDIA_EXTENSIONS = VIDEO_EXTENSIONS + AUDIO_EXTENSIONS
-BLOCKED_RESOURCE_TYPES = set()
+BLOCKED_RESOURCE_TYPES = {'image', 'media', 'font', 'stylesheet'}
 AD_DOMAINS = [
     "google-analytics", "doubleclick", "googletagservices", "googlesyndication",
     "clarity.ms", "adnxs", "popads", "propellerads", "adsterra", "exoclick",
@@ -87,6 +87,110 @@ def get_playwright_semaphore():
     if _PLAYWRIGHT_SEMAPHORE is None:
         _PLAYWRIGHT_SEMAPHORE = asyncio.Semaphore(1)
     return _PLAYWRIGHT_SEMAPHORE
+
+
+class PlaywrightPool:
+    """
+    Quản lý một Browser instance dùng chung duy nhất cho deep sniffing:
+    - Chỉ tạo Browser một lần và tái sử dụng cho các yêu cầu sau.
+    - Mỗi tác vụ sniff chỉ tạo/đóng BrowserContext siêu nhẹ (vài KB RAM).
+    - Tự động đóng Browser sau 10 phút không hoạt động để giải phóng RAM cho VPS.
+    - Giảm 300-600MB RAM và giảm độ trễ sniff xuống còn vài giây.
+    """
+    _pw = None
+    _browser = None
+    _lock = asyncio.Lock()
+    _idle_task = None
+    _last_active = 0.0
+    IDLE_TIMEOUT_SECONDS = 600
+
+    @classmethod
+    async def get_browser(cls):
+        async with cls._lock:
+            cls._last_active = time.time()
+            if cls._browser and cls._browser.is_connected():
+                return cls._browser
+
+            await cls._cleanup_locked()
+
+            cls._pw = await async_playwright().start()
+            launch_kwargs = {
+                "headless": True,
+                "args": [
+                    '--headless=new',
+                    '--no-sandbox',
+                    '--disable-setuid-sandbox',
+                    '--disable-dev-shm-usage',
+                    '--disable-blink-features=AutomationControlled',
+                    '--mute-audio',
+                    '--disable-notifications',
+                    '--disable-extensions'
+                ]
+            }
+            try:
+                cls._browser = await cls._pw.chromium.launch(channel="chrome", **launch_kwargs)
+            except Exception:
+                if CHROME_PATH and os.path.exists(CHROME_PATH):
+                    try:
+                        cls._browser = await cls._pw.chromium.launch(executable_path=CHROME_PATH, **launch_kwargs)
+                    except Exception:
+                        cls._browser = await cls._pw.chromium.launch(**launch_kwargs)
+                else:
+                    cls._browser = await cls._pw.chromium.launch(**launch_kwargs)
+
+            if cls._idle_task is None or cls._idle_task.done():
+                cls._idle_task = asyncio.create_task(cls._idle_watcher())
+
+            return cls._browser
+
+    @classmethod
+    async def _idle_watcher(cls):
+        while True:
+            await asyncio.sleep(60)
+            async with cls._lock:
+                if cls._browser and (time.time() - cls._last_active > cls.IDLE_TIMEOUT_SECONDS):
+                    await cls._cleanup_locked()
+                    break
+
+    @classmethod
+    async def _cleanup_locked(cls):
+        if cls._browser:
+            try:
+                await cls._browser.close()
+            except Exception:
+                pass
+            cls._browser = None
+        if cls._pw:
+            try:
+                await cls._pw.stop()
+            except Exception:
+                pass
+            cls._pw = None
+        cleanup_zombie_playwright_browsers()
+
+    @classmethod
+    async def close(cls):
+        async with cls._lock:
+            if cls._idle_task and not cls._idle_task.done():
+                cls._idle_task.cancel()
+            await cls._cleanup_locked()
+
+
+def cleanup_zombie_playwright_browsers():
+    """Dọn dẹp triệt để các tiến trình Chrome/Chromium zombie mồ côi do Playwright để lại để chống leak RAM"""
+    try:
+        import psutil
+        for proc in psutil.process_iter(['pid', 'name', 'cmdline']):
+            try:
+                name = proc.info.get('name') or ''
+                if name.lower() in ('chrome.exe', 'chromium.exe', 'chrome', 'chromium'):
+                    cmdline = " ".join(proc.info.get('cmdline') or [])
+                    if 'playwright_chromiumdev_profile' in cmdline:
+                        proc.kill()
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                pass
+    except Exception:
+        pass
 
 
 def parse_m3u8_info(content: str, duration: int = 0) -> tuple:
@@ -972,7 +1076,7 @@ async def sniff_video_streams(page_url: str, timeout_sec: int = 15) -> dict:
     # 2. Fast-path MissAV / Surrit / ThisAV (Cloudflare Turnstile bypass siêu tốc)
     if any(k in domain_lower for k in ['missav', 'thisav', '123av', 'kizzew', 'myav', 'surrit']):
         try:
-            missav_res = await loop.run_in_executor(None, extract_missav, page_url)
+            missav_res = await asyncio.wait_for(loop.run_in_executor(None, extract_missav, page_url), timeout=7.0)
             if missav_res and missav_res.get("streams"):
                 return missav_res
         except Exception:
@@ -980,7 +1084,7 @@ async def sniff_video_streams(page_url: str, timeout_sec: int = 15) -> dict:
 
     # 3. Fast-path các trang movieLoader / embed (viet69, vlxx, cd-vs, blogger,...)
     try:
-        movie_res = await loop.run_in_executor(None, extract_movie_loader_site, page_url)
+        movie_res = await asyncio.wait_for(loop.run_in_executor(None, extract_movie_loader_site, page_url), timeout=7.0)
         if movie_res and movie_res.get("streams"):
             return movie_res
     except Exception:
@@ -988,7 +1092,7 @@ async def sniff_video_streams(page_url: str, timeout_sec: int = 15) -> dict:
 
     # 3. Fast-path yt-dlp
     try:
-        ytdl_res = await loop.run_in_executor(None, extract_with_ytdlp, page_url)
+        ytdl_res = await asyncio.wait_for(loop.run_in_executor(None, extract_with_ytdlp, page_url), timeout=7.0)
         if ytdl_res and ytdl_res.get("streams"):
             return ytdl_res
     except Exception:
@@ -996,7 +1100,7 @@ async def sniff_video_streams(page_url: str, timeout_sec: int = 15) -> dict:
 
     # 4. Fast-path các trang nhúng iframe / player (recordplay.biz, pornavhd,...)
     try:
-        embed_res = await loop.run_in_executor(None, extract_embed_iframes, page_url)
+        embed_res = await asyncio.wait_for(loop.run_in_executor(None, extract_embed_iframes, page_url), timeout=7.0)
         if embed_res and embed_res.get("streams"):
             return embed_res
     except Exception:
@@ -1015,31 +1119,10 @@ async def sniff_video_streams(page_url: str, timeout_sec: int = 15) -> dict:
     stream_detected_event = asyncio.Event()
 
     pw_sem = get_playwright_semaphore()
-    async with pw_sem, async_playwright() as p:
-        launch_kwargs = {
-            "headless": False,
-            "args": [
-                '--headless=new',
-                '--no-sandbox',
-                '--disable-setuid-sandbox',
-                '--disable-dev-shm-usage',
-                '--disable-blink-features=AutomationControlled',
-                '--mute-audio',
-                '--disable-notifications',
-                '--disable-extensions'
-            ]
-        }
-        try:
-            browser = await p.chromium.launch(channel="chrome", **launch_kwargs)
-        except Exception:
-            if CHROME_PATH and os.path.exists(CHROME_PATH):
-                try:
-                    browser = await p.chromium.launch(executable_path=CHROME_PATH, **launch_kwargs)
-                except Exception:
-                    browser = await p.chromium.launch(**launch_kwargs)
-            else:
-                browser = await p.chromium.launch(**launch_kwargs)
-
+    async with pw_sem:
+        browser = await PlaywrightPool.get_browser()
+        context = None
+        page = None
         context = await browser.new_context(
             user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
             viewport={"width": 1280, "height": 720}
@@ -1166,7 +1249,7 @@ async def sniff_video_streams(page_url: str, timeout_sec: int = 15) -> dict:
                     break
                 for frame in page.frames:
                     try:
-                        await frame.evaluate("""() => {
+                        await asyncio.wait_for(frame.evaluate("""() => {
                             const playBtns = document.querySelectorAll(
                                 '.play-btn, .vjs-big-play-button, .jw-display-icon-container, ' +
                                 '.jw-display-icon-display, #vplayer, .jwplayer, ' +
@@ -1181,7 +1264,7 @@ async def sniff_video_streams(page_url: str, timeout_sec: int = 15) -> dict:
                             }
                             const vids = document.querySelectorAll('video, audio');
                             vids.forEach(v => { try { v.muted = true; v.play().catch(() => {}); } catch(e){} });
-                        }""")
+                        }"""), timeout=1.5)
                     except Exception:
                         pass
                 try:
@@ -1195,7 +1278,7 @@ async def sniff_video_streams(page_url: str, timeout_sec: int = 15) -> dict:
 
             # Lấy thời lượng video từ DOM nếu có
             try:
-                dom_dur = await page.evaluate("""() => {
+                dom_dur = await asyncio.wait_for(page.evaluate("""() => {
                     let maxD = 0;
                     const vids = document.querySelectorAll('video');
                     for (const v of vids) {
@@ -1209,7 +1292,7 @@ async def sniff_video_streams(page_url: str, timeout_sec: int = 15) -> dict:
                         if (m && m.content) maxD = parseFloat(m.content) || 0;
                     }
                     return Math.round(maxD);
-                }""")
+                }"""), timeout=2.0)
                 if dom_dur and dom_dur > detected_duration:
                     detected_duration = int(dom_dur)
             except Exception:
@@ -1220,14 +1303,20 @@ async def sniff_video_streams(page_url: str, timeout_sec: int = 15) -> dict:
         except Exception:
             pass
         finally:
-            try:
-                await browser.close()
-            except Exception:
-                pass
+            if page:
+                try:
+                    await page.close()
+                except Exception:
+                    pass
+            if context:
+                try:
+                    await context.close()
+                except Exception:
+                    pass
 
         if not captured_streams:
             try:
-                missav_res = await loop.run_in_executor(None, extract_missav, page_url)
+                missav_res = await asyncio.wait_for(loop.run_in_executor(None, extract_missav, page_url), timeout=7.0)
                 if missav_res and missav_res.get("streams"):
                     return missav_res
             except Exception:

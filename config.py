@@ -3,9 +3,26 @@ import shutil
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
+# Tự động nạp cấu hình từ file .env nếu có
+_env_path = os.path.join(BASE_DIR, ".env")
+if os.path.exists(_env_path):
+    try:
+        with open(_env_path, "r", encoding="utf-8") as _f:
+            for _line in _f:
+                _line = _line.strip()
+                if _line and not _line.startswith("#") and "=" in _line:
+                    _k, _v = _line.split("=", 1)
+                    os.environ.setdefault(_k.strip(), _v.strip())
+    except Exception:
+        pass
+
 API_ID = int(os.getenv("TELEGRAM_API_ID", "36456902"))
 API_HASH = os.getenv("TELEGRAM_API_HASH", "4c43586f2c2eaa14f6e2d8e90b9cbf67")
 BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "8918652646:AAH_htJd3yoe35_2L3YWFdXtVLZ3PErKdec")
+
+# Danh sách ID Telegram của Admin được phép dùng lệnh nhạy cảm (/anti, /clean, /dest...)
+_raw_admins = os.getenv("ADMIN_USER_IDS", "")
+ADMIN_USER_IDS = [int(x.strip()) for x in _raw_admins.split(",") if x.strip().isdigit()]
 
 DOWNLOAD_DIR = os.path.join(BASE_DIR, "downloads")
 FFMPEG_TEMP_DIR = os.path.join(BASE_DIR, "ffmpeg_temp")
