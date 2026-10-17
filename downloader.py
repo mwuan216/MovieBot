@@ -6,8 +6,38 @@ import shutil
 import subprocess
 import urllib.request
 from urllib.parse import urlparse, urljoin
+import http.server
+import threading
 import yt_dlp
 import config
+
+
+class EphemeralManifestHandler(http.server.BaseHTTPRequestHandler):
+    """Handler phục vụ file HLS playlist con qua local loopback HTTP cho yt-dlp"""
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/vnd.apple.mpegurl')
+        self.send_header('Content-Length', str(len(self.server.manifest_bytes)))
+        self.send_header('Connection', 'close')
+        self.end_headers()
+        self.wfile.write(self.server.manifest_bytes)
+
+    def do_HEAD(self):
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/vnd.apple.mpegurl')
+        self.send_header('Content-Length', str(len(self.server.manifest_bytes)))
+        self.send_header('Connection', 'close')
+        self.end_headers()
+
+    def log_message(self, format, *args):
+        pass  # Không ghi log ra stdout để giữ console sạch sẽ
+
+
+class EphemeralManifestServer(http.server.HTTPServer):
+    """Máy chủ HTTP tạm thời chỉ lắng nghe trên 127.0.0.1 với port ngẫu nhiên (port 0)"""
+    def __init__(self, manifest_bytes: bytes):
+        super().__init__(("127.0.0.1", 0), EphemeralManifestHandler)
+        self.manifest_bytes = manifest_bytes
 
 
 class DownloadCancelledException(Exception):
@@ -255,6 +285,8 @@ def parse_time_to_seconds(val) -> float:
     """
     if val is None:
         return None
+    if isinstance(val, (int, float)):
+        return float(val)
     val = str(val).strip().lower()
     if not val:
         return None
@@ -870,6 +902,7 @@ def download_stream(stream_url: str, referer_url: str, origin_url: str = "", coo
     try:
         from yt_dlp.networking.impersonate import ImpersonateTarget
         ydl_opts['impersonate'] = ImpersonateTarget.from_str('chrome')
+        ydl_opts['extractor_args'] = {'generic': {'impersonate': ['chrome']}}
     except Exception:
         pass
 
@@ -877,7 +910,10 @@ def download_stream(stream_url: str, referer_url: str, origin_url: str = "", coo
 
     # TỐI ƯU HÓA HLS TRIMMING:
     # Nếu là luồng .m3u8 và có yêu cầu cắt phân đoạn, tạo playlist HLS con cục bộ
-    # để yt-dlp chỉ tải đúng các segment cần thiết thay vì tải toàn bộ video nhiều GB.
+    # và cấp phát qua local ephemeral HTTP server để yt-dlp chỉ tải đúng các segment cần thiết,
+    # bảo toàn trọn vẹn headers/referer CDN và tránh lỗi 'Unsupported url scheme: c'.
+    original_stream_url = stream_url
+    manifest_server = None
     hls_trimmed_manifest = None
     hls_offset_start = None
     hls_offset_end = None
@@ -897,7 +933,15 @@ def download_stream(stream_url: str, referer_url: str, origin_url: str = "", coo
                 hls_trimmed_manifest = t_m3u8
                 hls_offset_start = off_s
                 hls_offset_end = off_e
-                stream_url = t_m3u8
+
+                with open(t_m3u8, "rb") as mf:
+                    m_bytes = mf.read()
+                manifest_server = EphemeralManifestServer(m_bytes)
+                t_srv = threading.Thread(target=manifest_server.serve_forever, daemon=True)
+                t_srv.start()
+                local_port = manifest_server.server_address[1]
+                stream_url = f"http://127.0.0.1:{local_port}/playlist.m3u8"
+
                 if progress_callback:
                     progress_callback(f"⚡ <b>Đã kích hoạt HLS Smart Trimming:</b>\n✂️ Chỉ tải các phân đoạn từ <code>{format_time(start_sec)} ➔ {format_time(end_sec)}</code>...")
         except Exception:
@@ -944,8 +988,31 @@ def download_stream(stream_url: str, referer_url: str, origin_url: str = "", coo
         raise
     except Exception as e:
         err_msg = str(e)
-        # Nếu cắt từ xa gặp lỗi (FFmpeg exit code 3199971767 hoặc tương đương), tự động fallback về tải full và cắt cục bộ
-        if has_range and ('download_ranges' in ydl_opts) and ("ffmpeg exited with code" in err_msg or "3199971767" in err_msg or "DownloadError" in type(e).__name__):
+        # 1. Nếu HLS Smart Trimming bị lỗi, tự động đóng local server và fallback về tải stream gốc rồi cắt
+        if manifest_server:
+            if progress_callback:
+                progress_callback("⚠️ <i>Tải nhanh phân đoạn HLS gặp sự cố. Đang tự động chuyển sang tải trực tiếp...</i>")
+            try:
+                manifest_server.shutdown()
+                manifest_server.server_close()
+            except Exception:
+                pass
+            manifest_server = None
+            if hls_trimmed_manifest and os.path.exists(hls_trimmed_manifest):
+                try:
+                    os.remove(hls_trimmed_manifest)
+                except Exception:
+                    pass
+            hls_trimmed_manifest = None
+            hls_offset_start = None
+            hls_offset_end = None
+            stream_url = original_stream_url
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                info = ydl.extract_info(stream_url, download=True)
+                title = info.get('title', output_name)
+                merged_file = ydl.prepare_filename(info)
+        # 2. Nếu cắt từ xa gặp lỗi (FFmpeg exit code 3199971767 hoặc tương đương), tự động fallback về tải full và cắt cục bộ
+        elif has_range and ('download_ranges' in ydl_opts) and ("ffmpeg exited with code" in err_msg or "3199971767" in err_msg or "DownloadError" in type(e).__name__):
             if progress_callback:
                 progress_callback("⚠️ <i>Cắt trực tiếp từ xa không tương thích với luồng này. Đang chuyển sang tải nhanh và cắt chuẩn...</i>")
             ydl_opts.pop('download_ranges', None)
@@ -961,6 +1028,7 @@ def download_stream(stream_url: str, referer_url: str, origin_url: str = "", coo
             try:
                 from yt_dlp.networking.impersonate import ImpersonateTarget
                 ydl_opts['impersonate'] = ImpersonateTarget.from_str('chrome')
+                ydl_opts['extractor_args'] = {'generic': {'impersonate': ['chrome']}}
             except Exception:
                 pass
             ydl_opts['concurrent_fragment_downloads'] = 1
@@ -1027,14 +1095,18 @@ def download_stream(stream_url: str, referer_url: str, origin_url: str = "", coo
             # Đảm bảo file đầu ra đạt chuẩn MP4 (H.264/AAC với faststart) để Telegram stream mượt mà
             merged_file = ensure_streamable_mp4(merged_file, progress_callback)
     finally:
+        if manifest_server:
+            try:
+                manifest_server.shutdown()
+                manifest_server.server_close()
+            except Exception:
+                pass
+            manifest_server = None
         if hls_trimmed_manifest and os.path.exists(hls_trimmed_manifest):
             try:
                 os.remove(hls_trimmed_manifest)
             except Exception:
                 pass
-
-    if is_cancelled and is_cancelled():
-        raise DownloadCancelledException("Quá trình tải đã bị hủy.")
 
     if is_cancelled and is_cancelled():
         raise DownloadCancelledException("Quá trình tải đã bị hủy.")

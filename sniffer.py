@@ -3,7 +3,7 @@ import re
 import json
 import time
 import asyncio
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urljoin
 import html
 import subprocess
 import shutil
@@ -194,29 +194,44 @@ def cleanup_zombie_playwright_browsers():
         pass
 
 
-def parse_m3u8_info(content: str, duration: int = 0) -> tuple:
+def parse_m3u8_info(content: str, duration: int = 0, base_url: str = "", return_urls: bool = False) -> tuple:
     """
-    Bóc tách danh sách độ phân giải và ước tính dung lượng tương ứng từ M3U8.
+    Bóc tách danh sách độ phân giải, ước tính dung lượng và sub-stream URL tương ứng từ M3U8 Master playlist.
     Hỗ trợ cả RESOLUTION=1920x1080 và NAME="720p".
     """
     if not content:
-        return [], {}
+        return ([], {}, {}) if return_urls else ([], {})
 
     height_bandwidth = {}
-    for line in content.splitlines():
-        if line.startswith("#EXT-X-STREAM-INF:"):
-            bw_match = re.search(r"BANDWIDTH=(\d+)", line)
+    height_url = {}
+
+    lines = content.splitlines()
+    for i, line in enumerate(lines):
+        line_s = line.strip()
+        if line_s.startswith("#EXT-X-STREAM-INF:"):
+            bw_match = re.search(r"BANDWIDTH=(\d+)", line_s)
             bw = int(bw_match.group(1)) if bw_match else 0
 
-            res_match = re.search(r"RESOLUTION=\d+x(\d+)", line)
+            res_match = re.search(r"RESOLUTION=\d+x(\d+)", line_s)
             h = int(res_match.group(1)) if res_match else 0
             if not h:
-                name_match = re.search(r'NAME="?(\d{3,4})p?"?', line, re.IGNORECASE)
+                name_match = re.search(r'NAME="?(\d{3,4})p?"?', line_s, re.IGNORECASE)
                 h = int(name_match.group(1)) if name_match else 0
+
+            sub_uri = None
+            for j in range(i + 1, min(i + 6, len(lines))):
+                next_l = lines[j].strip()
+                if next_l and not next_l.startswith("#"):
+                    sub_uri = next_l
+                    break
 
             if h and h >= 240:
                 if h not in height_bandwidth or bw > height_bandwidth[h]:
                     height_bandwidth[h] = bw
+                    if sub_uri and base_url:
+                        height_url[h] = urljoin(base_url, sub_uri)
+                    elif sub_uri:
+                        height_url[h] = sub_uri
 
     if not height_bandwidth:
         res_matches = re.findall(r"RESOLUTION=\d+x(\d+)", content)
@@ -231,20 +246,26 @@ def parse_m3u8_info(content: str, duration: int = 0) -> tuple:
                     height_bandwidth[h] = 0
 
     if not height_bandwidth:
-        return [], {}
+        return ([], {}, {}) if return_urls else ([], {})
 
     sorted_heights = sorted(height_bandwidth.keys(), reverse=True)
     qualities = [f"{h}p" for h in sorted_heights]
     quality_sizes = {}
-    if duration > 0:
-        for h in sorted_heights:
+    quality_urls = {}
+    for h in sorted_heights:
+        q_key = f"{h}p"
+        if h in height_url:
+            quality_urls[q_key] = height_url[h]
+        if duration > 0:
             bw = height_bandwidth[h]
             if bw <= 0:
                 std_bitrates = {2160: 12000, 1440: 6000, 1080: 2500, 720: 1200, 480: 600, 360: 350, 240: 200}
                 bw = std_bitrates.get(h, int(1200 * (h / 720) ** 1.5)) * 1000
             approx_bytes = int((bw / 8) * duration)
-            quality_sizes[f"{h}p"] = format_bytes(approx_bytes)
+            quality_sizes[q_key] = format_bytes(approx_bytes)
 
+    if return_urls:
+        return qualities, quality_sizes, quality_urls
     return qualities, quality_sizes
 
 
@@ -525,10 +546,15 @@ def extract_missav(page_url: str) -> dict:
                 timeout=10
             )
             if pl_resp.status_code == 200:
-                qualities, quality_sizes = parse_m3u8_info(pl_resp.text, duration)
-                base_dir = playlist_url.rsplit('/', 1)[0]
-                for q in qualities:
-                    quality_urls[q] = f"{base_dir}/{q}/video.m3u8"
+                qualities, quality_sizes, parsed_q_urls = parse_m3u8_info(
+                    pl_resp.text, duration, base_url=playlist_url, return_urls=True
+                )
+                if parsed_q_urls:
+                    quality_urls = parsed_q_urls
+                else:
+                    base_dir = playlist_url.rsplit('/', 1)[0]
+                    for q in qualities:
+                        quality_urls[q] = f"{base_dir}/{q}/video.m3u8"
         except Exception:
             pass
 
