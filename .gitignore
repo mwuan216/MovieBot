@@ -17,6 +17,8 @@ cookies.txt
 # Database files (database tự động tạo khi chạy init_db)
 *.db
 *.db-journal
+*.db-shm
+*.db-wal
 *.sqlite
 *.sqlite3
 user_vault.db
