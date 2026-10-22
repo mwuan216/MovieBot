@@ -1,0 +1,736 @@
+import re
+import html
+import time
+import asyncio
+from pyrogram import Client, filters, raw, errors
+from pyrogram.enums import ChatType
+from pyrogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery
+
+import config
+import db
+from modules.core import bot, user, CONTROL_CHATS
+from modules.helpers import build_reply_keyboard, auto_delete_message, is_authorized_admin
+
+SYNC_TASK_STATE = {
+    "is_running": False,
+    "task": None,
+    "cancel": False
+}
+
+def get_message_duration(msg: Message) -> int:
+    """Lấy thời lượng video từ Message (tính bằng giây)"""
+    if not msg:
+        return 0
+    if msg.video and getattr(msg.video, "duration", None):
+        return int(msg.video.duration)
+    if msg.document:
+        for attr in getattr(msg.document, "attributes", []) or []:
+            dur = getattr(attr, "duration", None)
+            if dur:
+                return int(dur)
+    return 0
+
+
+def get_message_file_size(msg: Message) -> int:
+    """Lấy dung lượng file của Message (bytes)"""
+    if not msg:
+        return 0
+    if msg.video and getattr(msg.video, "file_size", None):
+        return int(msg.video.file_size)
+    if msg.document and getattr(msg.document, "file_size", None):
+        return int(msg.document.file_size)
+    return 0
+
+
+def message_matches_tags(msg: Message, tags: list[str]) -> bool:
+    """Kiểm tra tin nhắn có chứa các tag / keyword yêu cầu không"""
+    if not tags:
+        return True
+    
+    parts = []
+    if msg.caption:
+        parts.append(msg.caption)
+    if msg.text:
+        parts.append(msg.text)
+    if msg.document and getattr(msg.document, "file_name", None):
+        parts.append(msg.document.file_name)
+    if msg.video and getattr(msg.video, "file_name", None):
+        parts.append(msg.video.file_name)
+        
+    full_text = " ".join(parts).lower()
+    if not full_text:
+        return False
+        
+    for tag in tags:
+        clean_tag = tag.lower().strip()
+        if not clean_tag:
+            continue
+        tag_no_hash = clean_tag.lstrip("#")
+        tag_with_hash = f"#{tag_no_hash}"
+        
+        if clean_tag in full_text or tag_with_hash in full_text or tag_no_hash in full_text:
+            return True
+            
+    return False
+
+
+def _unit_to_seconds(val: float, unit: str) -> int:
+    unit = (unit or "m").lower()
+    if unit in ["h", "gio", "hour", "hours"]:
+        return int(val * 3600)
+    elif unit in ["s", "sec", "giay"]:
+        return int(val)
+    else:  # p, m, min, phut
+        return int(val * 60)
+
+
+def parse_time_filter(arg: str):
+    """
+    Phân tích chuỗi filter thời lượng:
+    >15p, >15m, <60p, >=15p, 15p-60p, dur:>15m, min:15p, max:60p...
+    Trả về: (min_sec, max_sec) hoặc None
+    """
+    arg = arg.strip()
+    if arg.lower().startswith(("dur:", "duration:", "time:")):
+        arg = arg.split(":", 1)[1].strip()
+
+    m_range = re.match(r"^(\d+(?:\.\d+)?)(p|m|min|phut|h|s|sec)?\s*-\s*(\d+(?:\.\d+)?)(p|m|min|phut|h|s|sec)?$", arg, re.IGNORECASE)
+    if m_range:
+        v1, u1, v2, u2 = m_range.groups()
+        s1 = _unit_to_seconds(float(v1), u1 or "m")
+        s2 = _unit_to_seconds(float(v2), u2 or u1 or "m")
+        return min(s1, s2), max(s1, s2)
+
+    if arg.lower().startswith("min:"):
+        val_str = arg[4:].strip().lstrip(">= ").lstrip("> ")
+        m = re.match(r"^(\d+(?:\.\d+)?)(p|m|min|phut|h|s|sec)?$", val_str, re.IGNORECASE)
+        if m:
+            return _unit_to_seconds(float(m.group(1)), m.group(2) or "m"), None
+    if arg.lower().startswith("max:"):
+        val_str = arg[4:].strip().lstrip("<= ").lstrip("< ")
+        m = re.match(r"^(\d+(?:\.\d+)?)(p|m|min|phut|h|s|sec)?$", val_str, re.IGNORECASE)
+        if m:
+            return None, _unit_to_seconds(float(m.group(1)), m.group(2) or "m")
+
+    m_op = re.match(r"^(>=|>|<=|<)(\d+(?:\.\d+)?)(p|m|min|phut|h|s|sec)?$", arg, re.IGNORECASE)
+    if m_op:
+        op, val, unit = m_op.groups()
+        sec = _unit_to_seconds(float(val), unit or "m")
+        if op in [">", ">="]:
+            return sec, None
+        else:
+            return None, sec
+
+    return None
+
+
+def _unit_to_bytes(val: float, unit: str) -> int:
+    u = unit.lower()
+    if u in ["g", "gb"]:
+        return int(val * 1024 * 1024 * 1024)
+    elif u in ["m", "mb"]:
+        return int(val * 1024 * 1024)
+    elif u in ["k", "kb"]:
+        return int(val * 1024)
+    return int(val)
+
+
+def parse_size_filter(arg: str):
+    """
+    Phân tích chuỗi filter dung lượng:
+    >100mb, <2gb, size:>500m...
+    Trả về: (min_bytes, max_bytes) hoặc None
+    """
+    arg = arg.strip()
+    if arg.lower().startswith("size:"):
+        arg = arg[5:].strip()
+
+    m_op = re.match(r"^(>=|>|<=|<)(\d+(?:\.\d+)?)(k|kb|m|mb|g|gb)$", arg, re.IGNORECASE)
+    if m_op:
+        op, val, unit = m_op.groups()
+        b = _unit_to_bytes(float(val), unit)
+        if op in [">", ">="]:
+            return b, None
+        else:
+            return None, b
+    return None
+
+
+def parse_tag_filter(arg: str) -> list[str] | None:
+    """
+    Phân tích chuỗi filter tag:
+    #hanhdong, tag:netflix, tags:kinhdi,hanhdong, kw:avatar...
+    """
+    arg = arg.strip()
+    if arg.startswith("#") and len(arg) > 1:
+        return [arg]
+    if arg.lower().startswith(("tag:", "tags:", "kw:", "find:", "key:")):
+        val = arg.split(":", 1)[1].strip()
+        tags = [t.strip() for t in val.split(",") if t.strip()]
+        return tags if tags else None
+    return None
+
+
+class SyncFilter:
+    """Bộ lọc thông minh cho tác vụ đồng bộ/kéo phim từ Channel/Group"""
+    def __init__(self):
+        self.min_duration: int = 0
+        self.max_duration: int = 0
+        self.tags: list[str] = []
+        self.min_size: int = 0
+        self.max_size: int = 0
+
+    def is_empty(self) -> bool:
+        return (
+            self.min_duration == 0 and
+            self.max_duration == 0 and
+            not self.tags and
+            self.min_size == 0 and
+            self.max_size == 0
+        )
+
+    def matches(self, msg: Message) -> bool:
+        dur = get_message_duration(msg)
+        size = get_message_file_size(msg)
+
+        if self.min_duration > 0:
+            if dur > 0 and dur < self.min_duration:
+                return False
+            if dur == 0 and self.min_duration >= 900:
+                if size > 0 and size < 40 * 1024 * 1024:
+                    return False
+        if self.max_duration > 0:
+            if dur > 0 and dur > self.max_duration:
+                return False
+
+        if self.min_size > 0 and size > 0 and size < self.min_size:
+            return False
+        if self.max_size > 0 and size > 0 and size > self.max_size:
+            return False
+
+        if self.tags:
+            if not message_matches_tags(msg, self.tags):
+                return False
+
+        return True
+
+    def get_summary(self) -> str:
+        items = []
+        if self.min_duration > 0:
+            min_m = self.min_duration // 60
+            items.append(f"⏱ Thời lượng ≥ <b>{min_m}p</b>")
+        if self.max_duration > 0:
+            max_m = self.max_duration // 60
+            items.append(f"⏱ Thời lượng ≤ <b>{max_m}p</b>")
+        if self.min_size > 0:
+            items.append(f"📦 Dung lượng ≥ <b>{self.min_size // (1024*1024)}MB</b>")
+        if self.max_size > 0:
+            items.append(f"📦 Dung lượng ≤ <b>{self.max_size // (1024*1024)}MB</b>")
+        if self.tags:
+            tag_str = ", ".join(f"<code>{t}</code>" for t in self.tags)
+            items.append(f"🏷 Tag/Từ khóa: {tag_str}")
+        return " | ".join(items) if items else "Không lọc (Lấy tất cả)"
+
+
+def is_video_message(msg: Message) -> bool:
+    """Kiểm tra tin nhắn có phải là video hoặc phim (kể cả file phim định dạng document)"""
+    if not msg:
+        return False
+    if msg.video:
+        return True
+    if msg.document:
+        mime = (msg.document.mime_type or "").lower()
+        fname = (msg.document.file_name or "").lower()
+        if mime.startswith("video/") or mime in ["application/x-matroska", "application/x-mkv"]:
+            return True
+        video_exts = (".mp4", ".mkv", ".webm", ".avi", ".mov", ".flv", ".ts", ".wmv", ".m4v", ".3gp")
+        if any(fname.endswith(ext) for ext in video_exts):
+            return True
+    return False
+
+
+def parse_tg_chat_identifier(raw: str):
+    """Phân tích chuỗi đầu vào thành chat ID hoặc username hoặc 'me'"""
+    raw = raw.strip()
+    if raw.lower() in ["me", "saved", "saved_messages"]:
+        return "me"
+        
+    m_c = re.match(r"^(?:https?://)?(?:t(?:elegram)?\.me)/c/(\d+)(?:/\d+)?/?$", raw, re.IGNORECASE)
+    if m_c:
+        return int(f"-100{m_c.group(1)}")
+        
+    m_user = re.match(r"^(?:https?://)?(?:t(?:elegram)?\.me)/([a-zA-Z0-9_]+)(?:/\d+)?/?$", raw, re.IGNORECASE)
+    if m_user:
+        uname = m_user.group(1)
+        if uname.lower() not in ["joinchat", "c"]:
+            return f"@{uname}"
+            
+    if raw.startswith("-100") and raw[4:].isdigit():
+        return int(raw)
+    if raw.startswith("-") and raw[1:].isdigit():
+        return int(raw)
+    if raw.isdigit():
+        return int(raw)
+        
+    if raw.startswith("@"):
+        return raw
+        
+    if re.match(r"^[a-zA-Z0-9_]{4,}$", raw):
+        return f"@{raw}"
+        
+    return raw
+
+
+def extract_sync_params(message: Message):
+    """
+    Phân tích tham số cho lệnh /sync_vid /sync_channel kèm Bộ lọc (Filter):
+    Trả về: (source_target, limit, sync_filter, is_cancel, show_help)
+    """
+    text = (message.text or "").strip()
+    parts = text.split()
+    
+    if len(parts) >= 2 and parts[1].lower() in ["cancel", "stop", "huy", "dung"]:
+        return None, None, None, True, False
+
+    source_target = None
+    limit = None
+    sync_filter = SyncFilter()
+
+    reply_msg = message.reply_to_message
+    if reply_msg:
+        if reply_msg.forward_from_chat:
+            source_target = reply_msg.forward_from_chat.id
+        elif reply_msg.forward_from:
+            source_target = reply_msg.forward_from.id
+
+    tokens = parts[1:]
+    for token in tokens:
+        token_str = token.strip()
+        if not token_str:
+            continue
+
+        if token_str.lower().startswith("limit:"):
+            v = token_str[6:].strip()
+            if v.isdigit():
+                limit = int(v)
+                continue
+        elif token_str.isdigit() and int(token_str) < 100000:
+            if limit is None:
+                limit = int(token_str)
+                continue
+
+        t_res = parse_time_filter(token_str)
+        if t_res:
+            min_s, max_s = t_res
+            if min_s is not None:
+                sync_filter.min_duration = min_s
+            if max_s is not None:
+                sync_filter.max_duration = max_s
+            continue
+
+        s_res = parse_size_filter(token_str)
+        if s_res:
+            min_b, max_b = s_res
+            if min_b is not None:
+                sync_filter.min_size = min_b
+            if max_b is not None:
+                sync_filter.max_size = max_b
+            continue
+
+        tag_res = parse_tag_filter(token_str)
+        if tag_res:
+            sync_filter.tags.extend(tag_res)
+            continue
+
+        if not source_target:
+            if (
+                token_str.startswith(("@", "-100", "-")) or
+                "t.me/" in token_str or
+                "telegram.me/" in token_str or
+                token_str.lower() in ["me", "saved", "saved_messages"]
+            ):
+                source_target = parse_tg_chat_identifier(token_str)
+                continue
+
+    if not source_target:
+        if message.chat.type in [ChatType.GROUP, ChatType.SUPERGROUP, ChatType.CHANNEL]:
+            source_target = message.chat.id
+        else:
+            return None, None, None, False, True
+
+    return source_target, limit, sync_filter, False, False
+
+
+SYNC_VID_HELP_TEXT = (
+    "📖 <b>HƯỚNG DẪN FORWARD & LỌC PHIM VỀ TOPIC MOVIE:</b>\n"
+    "──────────────────────\n"
+    "Tính năng quét, lọc và chuyển tiếp phim từ <b>Kênh (Channel)</b> hoặc <b>Group</b> về Topic Movie — hỗ trợ đắc lực cho các kênh <b>bị khóa chat / cấm gửi tin nhắn</b>!\n\n"
+    "👉 <b>Cách 1: Forward 1 tin nhắn rồi Reply (Tiện nhất cho kênh cấm chat)</b>\n"
+    "1. Vào kênh/group phim đó, chọn 1 bài đăng bất kỳ ➔ <b>Forward</b> vào đây.\n"
+    "2. <b>Reply (Trả lời)</b> tin nhắn vừa forward bằng lệnh kèm bộ lọc:\n"
+    "   • <code>/sync_vid &gt;15p</code> <i>(Chỉ lấy phim dài trên 15 phút)</i>\n"
+    "   • <code>/sync_vid #hanhdong</code> <i>(Chỉ lấy phim có tag #hanhdong)</i>\n"
+    "   • <code>/sync_vid &gt;15p #netflix 30</code> <i>(Phim trên 15p, tag netflix, tối đa 30 phim)</i>\n"
+    "   • <code>/sync_vid</code> <i>(Không lọc, quét toàn bộ phim)</i>\n\n"
+    "👉 <b>Cách 2: Gõ trực tiếp Link hoặc Username kèm Bộ lọc</b>\n"
+    "• <code>/sync_vid @ten_kenh &gt;15p</code>\n"
+    "• <code>/sync_vid @ten_kenh #thuyetminh 50</code>\n"
+    "• <code>/sync_vid @ten_kenh &gt;20m #kinhdi</code>\n"
+    "• <code>/sync_vid https://t.me/c/1234567890/100 &gt;15p</code>\n"
+    "• <code>/sync_vid -1001234567890 15p-60p</code> <i>(Phim từ 15 đến 60 phút)</i>\n\n"
+    "🎯 <b>Các loại bộ lọc hỗ trợ:</b>\n"
+    "• ⏱ <b>Thời lượng:</b> <code>&gt;15p</code>, <code>&gt;15m</code>, <code>&gt;1h</code>, <code>&lt;60p</code>, <code>15p-45p</code>, <code>min:20m</code>\n"
+    "• 🏷 <b>Tag / Từ khóa:</b> <code>#hanhdong</code>, <code>#vietsub</code>, <code>tag:netflix</code>, <code>kw:marvel</code>\n"
+    "• 📦 <b>Dung lượng:</b> <code>&gt;100mb</code>, <code>&lt;2gb</code>, <code>size:&gt;500m</code>\n"
+    "• 🔢 <b>Giới hạn số lượng:</b> Thêm số vào câu lệnh, vd: <code>30</code> hoặc <code>limit:30</code>\n"
+    "🛑 <i>Để dừng tiến trình đang chạy: <code>/sync_vid cancel</code></i>\n"
+    "──────────────────────\n"
+    "⚠️ <b>Lưu ý:</b> Tài khoản Userbot (My Movie Vault) cần đã tham gia (Join) kênh/nhóm đó thì mới có quyền đọc và chuyển tiếp video."
+)
+
+
+async def execute_sync_video_process(responder_client: Client, message: Message, fallback_chat_id: int | str = None):
+    """Xử lý đồng bộ / forward video từ bất kỳ cuộc trò chuyện nguồn nào về Topic Movie"""
+    global SYNC_TASK_STATE
+
+    source_target, limit, sync_filter, is_cancel, show_help = extract_sync_params(message)
+    if not source_target and fallback_chat_id and not show_help:
+        source_target = fallback_chat_id
+
+    if is_cancel:
+        if SYNC_TASK_STATE["is_running"]:
+            SYNC_TASK_STATE["cancel"] = True
+            await message.reply_text("🛑 Đã gửi tín hiệu dừng đồng bộ video!")
+        else:
+            await message.reply_text("ℹ️ Hiện không có tiến trình đồng bộ nào đang chạy.")
+        return
+
+    if show_help or not source_target:
+        await message.reply_text(SYNC_VID_HELP_TEXT, reply_markup=build_reply_keyboard())
+        return
+
+    if SYNC_TASK_STATE["is_running"]:
+        await message.reply_text("⚠️ Đang có một tiến trình đồng bộ đang chạy dở! Gõ <code>/sync_vid cancel</code> để dừng.")
+        return
+
+    topics = db.get_topic_destinations()
+    group_id_str = topics.get("movie_group_id") or topics.get("group_id") or "-1004495574377"
+    topic_movie_str = topics.get("topic_movie") or "317"
+
+    try:
+        target_group_id = int(group_id_str)
+        target_topic_id = int(topic_movie_str)
+    except ValueError:
+        target_group_id = -1004495574377
+        target_topic_id = 317
+
+    check_msg = await message.reply_text("⏳ Đang kết nối và kiểm tra kênh nguồn...")
+    try:
+        src_chat = await user.get_chat(source_target)
+        actual_source_id = src_chat.id
+        source_title = src_chat.title or src_chat.first_name or str(src_chat.id)
+        source_username = f"@{src_chat.username}" if getattr(src_chat, "username", None) else ""
+        has_protected = getattr(src_chat, "has_protected_content", False)
+    except errors.ChannelPrivate:
+        await check_msg.edit_text(
+            f"❌ <b>Không thể truy cập Kênh/Nhóm:</b> <code>{source_target}</code>\n"
+            f"⚠️ <b>Lý do:</b> Đây là kênh/nhóm riêng tư mà tài khoản Userbot chưa tham gia!\n\n"
+            f"💡 <i>Vui lòng dùng tài khoản Userbot tham gia (Join) kênh/nhóm này trước rồi thử lại.</i>"
+        )
+        return
+    except Exception as e:
+        await check_msg.edit_text(
+            f"❌ <b>Lỗi khi tìm kênh/nhóm nguồn:</b> <code>{source_target}</code>\n"
+            f"⚠️ Chi tiết: <code>{html.escape(str(e))}</code>\n\n"
+            f"💡 <i>Hãy kiểm tra lại Link, Username hoặc ID kênh.</i>"
+        )
+        return
+
+    limit_desc = f" (Tối đa: <b>{limit} phim</b>)" if limit else " (Toàn bộ kho phim)"
+    filter_summary = sync_filter.get_summary() if sync_filter else "Không lọc"
+    filter_block = f"\n🔍 <b>Bộ lọc:</b> {filter_summary}" if not sync_filter.is_empty() else ""
+    warn_protected = "\n⚠️ <i>Cảnh báo: Kênh này bật Chống sao chép nội dung, có thể bị Telegram từ chối forward!</i>" if has_protected else ""
+
+    status_msg = await check_msg.edit_text(
+        f"🔄 <b>BẮT ĐẦU ĐỒNG BỘ VIDEO ➔ TOPIC MOVIE</b>\n"
+        f"──────────────────────\n"
+        f"📍 <b>Nguồn:</b> <b>{html.escape(source_title)}</b> {source_username} (<code>{actual_source_id}</code>)\n"
+        f"🎯 <b>Chế độ:</b> Quét video/phim{limit_desc}{filter_block}\n"
+        f"👥 <b>Nhóm đích:</b> <code>{target_group_id}</code>\n"
+        f"🎬 <b>Topic Movie:</b> <code>{target_topic_id}</code>{warn_protected}\n"
+        f"⏳ Đang bắt đầu quét lịch sử tin nhắn...",
+        reply_markup=InlineKeyboardMarkup([[
+            InlineKeyboardButton("🛑 Dừng đồng bộ", callback_data="cancel_sync_saved")
+        ]])
+    )
+
+    async def _run_sync():
+        SYNC_TASK_STATE["is_running"] = True
+        SYNC_TASK_STATE["cancel"] = False
+        scanned_count = 0
+        forwarded_count = 0
+        error_count = 0
+        start_time = time.time()
+        last_update = 0.0
+
+        try:
+            video_msg_ids = []
+            async for msg in user.get_chat_history(actual_source_id):
+                if SYNC_TASK_STATE["cancel"]:
+                    break
+                scanned_count += 1
+                if is_video_message(msg):
+                    if sync_filter.matches(msg):
+                        video_msg_ids.append(msg.id)
+                        if limit and len(video_msg_ids) >= limit:
+                            break
+
+                if time.time() - last_update > 3.0:
+                    last_update = time.time()
+                    limit_str = f"/{limit}" if limit else ""
+                    filter_hint = f"\n• 🎯 Bộ lọc: {filter_summary}" if not sync_filter.is_empty() else ""
+                    try:
+                        await status_msg.edit_text(
+                            f"🔍 <b>Đang quét & lọc video từ:</b> <b>{html.escape(source_title)}</b>\n"
+                            f"• Đã duyệt: <b>{scanned_count}</b> tin nhắn\n"
+                            f"• Khớp bộ lọc: <b>{len(video_msg_ids)}{limit_str}</b> video/phim{filter_hint}",
+                            reply_markup=InlineKeyboardMarkup([[
+                                InlineKeyboardButton("🛑 Dừng quét", callback_data="cancel_sync_saved")
+                            ]])
+                        )
+                    except Exception:
+                        pass
+
+            if SYNC_TASK_STATE["cancel"]:
+                await status_msg.edit_text(f"🛑 Đã hủy quét sau khi tìm thấy <b>{len(video_msg_ids)}</b> video.")
+                return
+
+            if not video_msg_ids:
+                empty_reason = f" phù hợp với bộ lọc ({filter_summary})" if not sync_filter.is_empty() else ""
+                await status_msg.edit_text(f"ℹ️ Không tìm thấy video/phim nào{empty_reason} trong <b>{html.escape(source_title)}</b> (Đã duyệt {scanned_count} tin nhắn)!")
+                return
+
+            video_msg_ids.reverse()
+            total_videos = len(video_msg_ids)
+
+            await status_msg.edit_text(
+                f"🚀 <b>Bắt đầu chuyển {total_videos} video sang Topic Movie...</b>\n"
+                f"⏳ Chờ Userbot thực hiện chuyển tiếp...",
+                reply_markup=InlineKeyboardMarkup([[
+                    InlineKeyboardButton("🛑 Dừng đồng bộ", callback_data="cancel_sync_saved")
+                ]])
+            )
+
+            try:
+                chat_obj = await user.get_chat(target_group_id)
+                to_peer = await user.resolve_peer(chat_obj.id)
+            except Exception:
+                to_peer = await user.resolve_peer(target_group_id)
+
+            from_peer = await user.resolve_peer(actual_source_id)
+
+            chunk_size = 10
+            is_restricted_err = False
+            for i in range(0, total_videos, chunk_size):
+                if SYNC_TASK_STATE["cancel"]:
+                    break
+
+                chunk = video_msg_ids[i:i + chunk_size]
+                try:
+                    await user.invoke(
+                        raw.functions.messages.ForwardMessages(
+                            to_peer=to_peer,
+                            from_peer=from_peer,
+                            id=chunk,
+                            random_id=[user.rnd_id() for _ in chunk],
+                            top_msg_id=target_topic_id,
+                            drop_author=False
+                        )
+                    )
+                    forwarded_count += len(chunk)
+                except errors.FloodWait as fw:
+                    await asyncio.sleep(fw.value + 1)
+                    try:
+                        await user.invoke(
+                            raw.functions.messages.ForwardMessages(
+                                to_peer=to_peer,
+                                from_peer=from_peer,
+                                id=chunk,
+                                random_id=[user.rnd_id() for _ in chunk],
+                                top_msg_id=target_topic_id,
+                                drop_author=False
+                            )
+                        )
+                        forwarded_count += len(chunk)
+                    except Exception as err:
+                        error_count += len(chunk)
+                        print(f"[Sync Forward Error retry] {err}", flush=True)
+                except errors.ChatForwardsRestricted:
+                    is_restricted_err = True
+                    break
+                except Exception as err:
+                    error_count += len(chunk)
+                    print(f"[Sync Forward Error] {err}", flush=True)
+
+                now = time.time()
+                if now - last_update > 3.0 or forwarded_count == total_videos:
+                    last_update = now
+                    pct = int(forwarded_count / total_videos * 100)
+                    try:
+                        await status_msg.edit_text(
+                            f"🔄 <b>Đang đồng bộ video sang Topic Movie:</b>\n"
+                            f"──────────────────────\n"
+                            f"📍 <b>Nguồn:</b> <b>{html.escape(source_title)}</b>\n"
+                            f"🎬 <b>Tiến độ:</b> <code>{forwarded_count}/{total_videos}</code> (<b>{pct}%</b>)\n"
+                            f"⚠️ <b>Lỗi:</b> <code>{error_count}</code>\n"
+                            f"⏱ <b>Thời gian:</b> <code>{int(now - start_time)}s</code>",
+                            reply_markup=InlineKeyboardMarkup([[
+                                InlineKeyboardButton("🛑 Dừng đồng bộ", callback_data="cancel_sync_saved")
+                            ]])
+                        )
+                    except Exception:
+                        pass
+
+                await asyncio.sleep(1.5)
+
+            elapsed = int(time.time() - start_time)
+            cancel_note = " <i>(Đã dừng sớm theo yêu cầu)</i>" if SYNC_TASK_STATE["cancel"] else ""
+            if is_restricted_err:
+                await status_msg.edit_text(
+                    f"❌ <b>BỊ CHẶN BỞI TELEGRAM (RESTRICTED CONTENT)</b>\n"
+                    f"──────────────────────\n"
+                    f"📍 <b>Nguồn:</b> <b>{html.escape(source_title)}</b>\n"
+                    f"⚠️ Kênh này đã bật chế độ bảo vệ bản quyền/nội dung (Chống copy & forward tin nhắn).\n"
+                    f"🎬 Đã chuyển được: <code>{forwarded_count}/{total_videos}</code> video trước khi bị chặn."
+                )
+            else:
+                filter_note = f"\n🔍 <b>Bộ lọc:</b> {filter_summary}" if not sync_filter.is_empty() else ""
+                await status_msg.edit_text(
+                    f"✅ <b>HOÀN TẤT ĐỒNG BỘ VIDEO!</b>{cancel_note}\n"
+                    f"──────────────────────\n"
+                    f"📍 <b>Nguồn quét:</b> <b>{html.escape(source_title)}</b>\n"
+                    f"🎬 <b>Tổng video đã chuyển:</b> <code>{forwarded_count}/{total_videos}</code>{filter_note}\n"
+                    f"⚠️ <b>Thất bại:</b> <code>{error_count}</code>\n"
+                    f"⏱ <b>Tổng thời gian:</b> <code>{elapsed}s</code>\n"
+                    f"📂 <b>Đích đến:</b> Supergroup <code>{target_group_id}</code> (Topic #{target_topic_id})"
+                )
+        except Exception as e:
+            await status_msg.edit_text(f"❌ <b>Lỗi khi đồng bộ:</b> {html.escape(str(e))}")
+        finally:
+            SYNC_TASK_STATE["is_running"] = False
+            SYNC_TASK_STATE["task"] = None
+            SYNC_TASK_STATE["cancel"] = False
+
+    SYNC_TASK_STATE["task"] = asyncio.create_task(_run_sync())
+
+
+SYNC_COMMAND_NAMES = [
+    "sync_vid", "sync_video", "sync_channel", "forward_channel", 
+    "clone_channel", "sync_saved", "forward_saved", "sync_movie"
+]
+
+
+@bot.on_message(filters.command(SYNC_COMMAND_NAMES))
+async def bot_cmd_sync_vid(client: Client, message: Message):
+    await execute_sync_video_process(client, message, fallback_chat_id=message.chat.id)
+
+
+@user.on_message((filters.me | filters.outgoing) & filters.command(SYNC_COMMAND_NAMES, prefixes=["/", "."]))
+async def user_cmd_sync_vid(client: Client, message: Message):
+    raw_text = getattr(message, "text", "") or ""
+    if message.chat.id in CONTROL_CHATS and raw_text.startswith("/"):
+        return
+    await execute_sync_video_process(client, message, fallback_chat_id=message.chat.id)
+
+
+@bot.on_callback_query(filters.regex(r"^cancel_sync_saved$"))
+async def cb_cancel_sync_saved(client: Client, callback_query: CallbackQuery):
+    global SYNC_TASK_STATE
+    if SYNC_TASK_STATE["is_running"]:
+        SYNC_TASK_STATE["cancel"] = True
+        await callback_query.answer("Đang dừng đồng bộ...", show_alert=True)
+    else:
+        await callback_query.answer("Không có tiến trình nào đang chạy.", show_alert=False)
+
+
+async def execute_delete_messages(client: Client, message: Message):
+    """Xóa N tin nhắn mới nhất tại chat hiện tại ('dùng ở đâu thì xóa ở đấy')"""
+    text = (message.text or "").strip()
+    parts = text.split()
+    
+    count = 1
+    if len(parts) >= 2:
+        try:
+            count = int(parts[1])
+        except ValueError:
+            count = 1
+
+    if count <= 0:
+        await message.reply_text("⚠️ Số lượng tin nhắn cần xóa phải lớn hơn 0.")
+        return
+
+    chat_id = message.chat.id
+    status_msg = await message.reply_text(f"⏳ Đang thu thập và xóa {count} tin nhắn gần nhất...")
+
+    msg_ids = []
+    try:
+        async for m in user.get_chat_history(chat_id, limit=count + 5):
+            if status_msg and m.id == status_msg.id:
+                continue
+            msg_ids.append(m.id)
+            if len(msg_ids) >= count:
+                break
+    except Exception:
+        try:
+            async for m in client.get_chat_history(chat_id, limit=count + 5):
+                if status_msg and m.id == status_msg.id:
+                    continue
+                msg_ids.append(m.id)
+                if len(msg_ids) >= count:
+                    break
+        except Exception as e:
+            await status_msg.edit_text(f"❌ Không thể đọc lịch sử tin nhắn: {e}")
+            return
+
+    if not msg_ids:
+        await status_msg.edit_text("ℹ️ Không tìm thấy tin nhắn nào để xóa.")
+        return
+
+    deleted_total = 0
+    chunk_size = 100
+    for i in range(0, len(msg_ids), chunk_size):
+        chunk = msg_ids[i:i + chunk_size]
+        success = False
+        try:
+            await user.delete_messages(chat_id=chat_id, message_ids=chunk)
+            deleted_total += len(chunk)
+            success = True
+        except Exception:
+            pass
+
+        if not success:
+            try:
+                await client.delete_messages(chat_id=chat_id, message_ids=chunk)
+                deleted_total += len(chunk)
+            except Exception as e:
+                print(f"[Del Error] {e}", flush=True)
+
+        await asyncio.sleep(0.4)
+
+    final_msg = await status_msg.edit_text(f"🗑 <b>Đã xóa thành công {deleted_total} tin nhắn!</b>")
+    asyncio.create_task(auto_delete_message(final_msg, delay_seconds=5))
+
+
+@bot.on_message(filters.command(["del", "delete", "purge"]))
+async def bot_cmd_del(client: Client, message: Message):
+    sender_id = message.from_user.id if message.from_user else None
+    if sender_id and not is_authorized_admin(sender_id):
+        await message.reply_text("⛔ Bạn không có quyền sử dụng lệnh này.")
+        return
+    await execute_delete_messages(client, message)
+
+
+@user.on_message((filters.me | filters.outgoing) & filters.command(["del", "delete", "purge"], prefixes=["/", "."]))
+async def user_cmd_del(client: Client, message: Message):
+    await execute_delete_messages(client, message)
+

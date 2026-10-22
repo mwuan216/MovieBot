@@ -1,0 +1,839 @@
+import os
+import re
+import time
+import glob
+import html
+import shutil
+import asyncio
+from urllib.parse import urlparse
+from pyrogram import Client, errors
+from pyrogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton
+
+import config
+import db
+from downloader import (
+    download_stream,
+    make_progress_bar,
+    format_time,
+    format_duration,
+    format_bytes,
+    DownloadCancelledException,
+    get_media_duration,
+    get_video_metadata,
+    generate_thumbnail,
+    download_remote_poster,
+    clean_and_tag_title,
+    parse_time_to_seconds
+)
+from modules.core import (
+    bot,
+    user,
+    logger,
+    MAX_CONCURRENT_DOWNLOADS,
+    UPLOAD_LOCK,
+    QUEUE_NOTIFY_EVENT,
+    ACTIVE_JOBS,
+    ALL_JOBS,
+    SNIFFED_TASKS_BY_MSG
+)
+from modules.helpers import (
+    get_job_cancel_markup,
+    auto_delete_message
+)
+
+JOB_COUNTER = 0
+MIN_FREE_DISK_GB = 4.0
+
+class DownloadJob:
+    """Đại diện cho một tác vụ tải phim trong hàng đợi"""
+    def __init__(self, job_id: int, chat_id: int, status_msg: Message, stream_info: dict,
+                 quality: str = None, page_title: str = None, page_url: str = None,
+                 thumb_url: str = None, is_audio_only: bool = False,
+                 trim_start: str = None, trim_end: str = None,
+                 part_index: int = 1, total_parts: int = 1):
+        self.job_id = job_id
+        self.chat_id = chat_id
+        self.status_msg = status_msg
+        self.stream_info = stream_info
+        self.quality = quality
+        self.page_title = page_title or "Video"
+        self.page_url = page_url
+        self.thumb_url = thumb_url
+        self.is_audio_only = is_audio_only
+        self.trim_start = trim_start
+        self.trim_end = trim_end
+        self.part_index = part_index
+        self.total_parts = total_parts
+        self.created_at = time.time()
+        self.download_started_at = None
+        self.download_ended_at = None
+        self.upload_started_at = None
+        self.completed_at = None
+        self.cancel_flag = False
+        self.state = "QUEUED"  # QUEUED, DOWNLOADING, WAITING_UPLOAD, UPLOADING, COMPLETED, CANCELLED, ERROR
+        self.file_paths = []
+        self.thumb_path = ""
+        self.file_prefix = f"{'aud' if is_audio_only else 'vid'}_job_{job_id}_{int(time.time())}"
+        self.async_task: asyncio.Task = None
+
+    def is_cancelled(self) -> bool:
+        return self.cancel_flag
+
+    def cancel(self):
+        self.cancel_flag = True
+        self.state = "CANCELLED"
+        if self.async_task and not self.async_task.done():
+            self.async_task.cancel()
+
+
+class UploadTracker:
+    def __init__(self, message: Message, job_id: int, cancel_check=None, dest_title: str = "Saved Messages", is_audio: bool = False):
+        self.message = message
+        self.job_id = job_id
+        self.dest_title = dest_title
+        self.is_audio = is_audio
+        self.last_update = 0.0
+        self.last_bytes = 0
+        self.cancel_check = cancel_check
+        self.start_time = time.time()
+
+    async def callback(self, current, total):
+        if self.cancel_check and self.cancel_check():
+            raise asyncio.CancelledError()
+
+        now = time.time()
+        if now - self.last_update < 4.5 and current != total:
+            return
+
+        dt = now - self.last_update if self.last_update > 0 else (now - self.start_time)
+        db_bytes = current - self.last_bytes if self.last_update > 0 else current
+        speed = (db_bytes / dt) if dt > 0 else 0
+        speed_mb = speed / (1024 * 1024)
+
+        self.last_update = now
+        self.last_bytes = current
+
+        percent = (current / total * 100) if total > 0 else 0.0
+        bar = make_progress_bar(percent)
+        cur_mb = current / (1024 * 1024)
+        tot_mb = total / (1024 * 1024)
+
+        rem_bytes = max(0, total - current)
+        eta_sec = (rem_bytes / speed) if speed > 0 else 0
+        eta_str = format_time(eta_sec)
+
+        cancel_markup = get_job_cancel_markup(self.job_id)
+        media_label = "Audio MP3" if self.is_audio else "video"
+        media_icon = "🎵" if self.is_audio else "📤"
+
+        if not self.message:
+            return
+
+        if current >= total and total > 0:
+            header_text = f"⚡ <b>[Job #{self.job_id}] Đã truyền đủ dữ liệu, đang hoàn tất gửi media lên {self.dest_title}...</b>"
+        else:
+            header_text = f"{media_icon} <b>[Job #{self.job_id}] Đang tải {media_label} lên {self.dest_title}...</b>"
+
+        try:
+            await self.message.edit_text(
+                f"{header_text}\n"
+                f"<code>{bar}</code>\n"
+                f"📊 Đã gửi: <code>{cur_mb:.1f} MB</code> / <code>{tot_mb:.1f} MB</code>\n"
+                f"⚡ Tốc độ: <code>{speed_mb:.2f} MB/s</code> | ⏱ Còn lại: <code>{eta_str}</code>\n"
+                f"👉 Bấm nút bên dưới để hủy ngay tác vụ này.",
+                reply_markup=cancel_markup
+            )
+        except errors.FloodWait as fw:
+            self.last_update = now + fw.value
+        except Exception:
+            pass
+
+
+async def cancel_specific_job(message: Message, job_id: int):
+    """Hủy một tác vụ cụ thể dựa trên ID"""
+    job = ALL_JOBS.get(job_id)
+    if not job or job.is_cancelled():
+        if message:
+            ans = await message.reply_text(f"ℹ️ <b>[Job #{job_id}]</b> không tồn tại hoặc đã hoàn tất/hủy trước đó.")
+            asyncio.create_task(auto_delete_message(ans, delay_seconds=15))
+        return
+
+    was_queued = (job.state == "QUEUED")
+    job.cancel()
+    if was_queued:
+        if job.status_msg:
+            try:
+                await job.status_msg.edit_text(
+                    f"🛑 <b>[Job #{job.job_id}] Đã xóa khỏi hàng đợi thành công!</b>\n"
+                    f"🎬 <b>{html.escape(job.page_title[:50])}</b>",
+                    reply_markup=None
+                )
+                asyncio.create_task(auto_delete_message(job.status_msg, delay_seconds=15))
+            except Exception:
+                pass
+        ALL_JOBS.pop(job_id, None)
+
+    ACTIVE_JOBS.pop(job_id, None)
+    QUEUE_NOTIFY_EVENT.set()
+    if message:
+        ans = await message.reply_text(
+            f"🛑 <b>Đã hủy thành công [Job #{job_id}]!</b>\n"
+            f"🎬 <b>{html.escape(job.page_title[:50])}</b>"
+        )
+        asyncio.create_task(auto_delete_message(ans, delay_seconds=15))
+
+
+async def stop_or_cancel_all(message: Message):
+    """Dừng toàn bộ các tác vụ đang tải và trong hàng đợi"""
+    jobs_to_cancel = [j for j in list(ALL_JOBS.values()) if not j.is_cancelled()]
+    stopped_count = len(jobs_to_cancel)
+
+    for j in jobs_to_cancel:
+        was_queued = (j.state == "QUEUED")
+        j.cancel()
+        if was_queued:
+            if j.status_msg:
+                try:
+                    await j.status_msg.edit_text(
+                        f"🛑 <b>[Job #{j.job_id}] Đã xóa khỏi hàng đợi.</b>\n"
+                        f"🎬 <b>{html.escape(j.page_title[:50])}</b>",
+                        reply_markup=None
+                    )
+                    asyncio.create_task(auto_delete_message(j.status_msg, delay_seconds=15))
+                except Exception:
+                    pass
+            ALL_JOBS.pop(j.job_id, None)
+
+    ACTIVE_JOBS.clear()
+    QUEUE_NOTIFY_EVENT.set()
+    if stopped_count > 0:
+        ans = await message.reply_text(f"🛑 <b>Đã hủy toàn bộ {stopped_count} tác vụ đang tải và trong hàng đợi!</b>")
+        asyncio.create_task(auto_delete_message(ans, delay_seconds=15))
+    else:
+        ans = await message.reply_text("ℹ️ Không có tác vụ hay hàng đợi nào đang hoạt động.")
+        asyncio.create_task(auto_delete_message(ans, delay_seconds=15))
+
+
+async def send_queue_status(message: Message):
+    """Hiển thị danh sách hàng đợi với các nút bấm Inline hủy tương ứng"""
+    lines = ["📋 <b>DANH SÁCH HÀNG ĐỢI TẢI PHIM</b>\n──────────────────────"]
+    btn_rows = []
+
+    active_list = [j for j in ACTIVE_JOBS.values() if not j.is_cancelled() and j.state != "COMPLETED"]
+    if active_list:
+        lines.append(f"⚡ <b>Đang tải song song ({len(active_list)}/{MAX_CONCURRENT_DOWNLOADS} slot):</b>")
+        for aj in active_list:
+            q_str = f" ({aj.quality}p)" if aj.quality else " (Gốc)"
+            state_badge = "📥 Tải về" if aj.state == "DOWNLOADING" else ("⏳ Đợi Upload" if aj.state == "WAITING_UPLOAD" else ("📤 Đang gửi" if aj.state == "UPLOADING" else aj.state))
+            lines.append(f"▶️ <b>[Job #{aj.job_id}]</b> <code>{html.escape(aj.page_title[:38])}</code>{q_str}")
+            lines.append(f"   ↳ Trạng thái: <code>{state_badge}</code>")
+            btn_rows.append([InlineKeyboardButton(f"🛑 Hủy Job #{aj.job_id}", callback_data=f"cancel_{aj.job_id}")])
+        lines.append("")
+
+    queued_jobs = [j for j in ALL_JOBS.values() if j.state == "QUEUED" and not j.is_cancelled()]
+    if queued_jobs:
+        lines.append(f"⏳ <b>Đang chờ xử lý ({len(queued_jobs)} tác vụ):</b>")
+        for q_idx, qj in enumerate(queued_jobs, start=1):
+            q_str = f" ({qj.quality}p)" if qj.quality else " (Gốc)"
+            lines.append(f"<b>{q_idx}. [Job #{qj.job_id}]</b> <code>{html.escape(qj.page_title[:35])}</code>{q_str}")
+            btn_rows.append([InlineKeyboardButton(f"🛑 Hủy Job #{qj.job_id} (Chờ)", callback_data=f"cancel_{qj.job_id}")])
+    elif not active_list:
+        lines.append("ℹ️ Hiện tại không có tác vụ nào đang tải hoặc chờ.")
+        lines.append("💡 Hãy gửi link video/phim để bắt đầu tải!")
+
+    if active_list or queued_jobs:
+        btn_rows.append([InlineKeyboardButton("🛑 Hủy tất cả", callback_data="cancel_all")])
+
+    markup = InlineKeyboardMarkup(btn_rows) if btn_rows else None
+    await message.reply_text("\n".join(lines), reply_markup=markup)
+
+
+async def enqueue_download_job(client: Client, message: Message, task: dict, selected: dict, idx: int,
+                               quality: str = None, is_audio_only: bool = False,
+                               trim_start: str = None, trim_end: str = None,
+                               reuse_message: bool = False,
+                               part_index: int = 1, total_parts: int = 1):
+    """Tạo DownloadJob và đưa vào hàng đợi song song thông minh"""
+    global JOB_COUNTER
+    chat_id = message.chat.id
+    JOB_COUNTER += 1
+    job_id = JOB_COUNTER
+
+    current_mode = db.get_download_mode()
+    if not is_audio_only:
+        is_audio_only = (current_mode == "mp3") or (quality and str(quality).lower() == "mp3")
+
+    media_icon = "🎵" if is_audio_only else "🎬"
+    stream_icon = "🎵" if is_audio_only else "📹"
+
+    if is_audio_only:
+        q_label = " định dạng <b>Audio MP3 (192k)</b>"
+        dur = selected.get("duration") or task.get("duration") or 0
+        sz_text = format_bytes(int(192 * 1000 / 8 * dur)) if dur > 0 else None
+        size_info = f" (<code>~{sz_text}</code>)" if sz_text else ""
+    elif quality:
+        q_label = f" chất lượng <b>{quality}p</b>"
+        quality_sizes = selected.get("quality_sizes") or {}
+        q_key = f"{quality}p"
+        sz = quality_sizes.get(q_key) or (format_bytes(selected.get("file_size")) if selected.get("file_size") else None)
+        size_info = f" (<code>~{sz}</code>)" if sz else ""
+    else:
+        q_label = " chất lượng <b>tốt nhất (gốc)</b>"
+        quality_sizes = selected.get("quality_sizes") or {}
+        q_key = (selected.get("qualities") or [""])[0]
+        sz = quality_sizes.get(q_key) or (format_bytes(selected.get("file_size")) if selected.get("file_size") else None)
+        size_info = f" (<code>~{sz}</code>)" if sz else ""
+
+    page_title = task.get("title", "Video")
+    part_badge = f" [Đoạn {part_index}/{total_parts}]" if total_parts > 1 else ""
+
+    trim_info = ""
+    if trim_start and trim_end:
+        s_sec = parse_time_to_seconds(trim_start)
+        e_sec = parse_time_to_seconds(trim_end)
+        seg_dur = (e_sec - s_sec) if (s_sec is not None and e_sec is not None and e_sec > s_sec) else 0
+        dur_info = f" ({format_duration(seg_dur)})" if seg_dur > 0 else ""
+        trim_info = f"\n✂️ Cắt phân đoạn{part_badge}: <code>{trim_start} -> {trim_end}</code>{dur_info}"
+
+    active_count = len([j for j in ACTIVE_JOBS.values() if not j.is_cancelled() and j.state != "COMPLETED"])
+    queued_count = sum(1 for j in ALL_JOBS.values() if j.state == "QUEUED" and not j.is_cancelled())
+
+    cancel_markup = get_job_cancel_markup(job_id)
+
+    if active_count < MAX_CONCURRENT_DOWNLOADS:
+        status_text = (
+            f"⚡ <b>[Job #{job_id}] Kích hoạt tải ngay (Slot {active_count + 1}/{MAX_CONCURRENT_DOWNLOADS})!</b>\n"
+            f"{media_icon} <b>{html.escape(page_title[:50])}</b>{part_badge}\n"
+            f"{stream_icon} Luồng <b>[{idx + 1}]</b> với{q_label}{size_info}{trim_info}\n"
+            f"👉 Bấm nút bên dưới để hủy ngay tác vụ này."
+        )
+    else:
+        status_text = (
+            f"📥 <b>[Job #{job_id}] Đã thêm vào hàng đợi!</b> (Vị trí chờ: <b>#{queued_count + 1}</b>)\n"
+            f"{media_icon} <b>{html.escape(page_title[:50])}</b>{part_badge}\n"
+            f"{stream_icon} Luồng <b>[{idx + 1}]</b> với{q_label}{size_info}{trim_info}\n"
+            f"⏳ Sẽ tự động tải ngay khi có 1 trong 2 luồng đang tải hoàn tất.\n"
+            f"👉 Bấm nút bên dưới để hủy ngay tác vụ này."
+        )
+
+    job = DownloadJob(
+        job_id=job_id,
+        chat_id=chat_id,
+        status_msg=None,
+        stream_info=selected,
+        quality=quality,
+        page_title=page_title,
+        page_url=task.get("page_url"),
+        thumb_url=task.get("thumbnail") or selected.get("thumbnail"),
+        is_audio_only=is_audio_only,
+        trim_start=trim_start,
+        trim_end=trim_end,
+        part_index=part_index,
+        total_parts=total_parts
+    )
+    ALL_JOBS[job_id] = job
+
+    status_msg = None
+    if reuse_message and message:
+        try:
+            await message.edit_text(status_text, reply_markup=cancel_markup)
+            status_msg = message
+        except errors.FloodWait as fw:
+            await asyncio.sleep(fw.value + 1)
+            try:
+                await message.edit_text(status_text, reply_markup=cancel_markup)
+                status_msg = message
+            except Exception:
+                pass
+        except Exception:
+            pass
+
+    if not status_msg and message:
+        try:
+            status_msg = await message.reply_text(status_text, reply_markup=cancel_markup)
+        except errors.FloodWait as fw:
+            await asyncio.sleep(fw.value + 1)
+            try:
+                status_msg = await message.reply_text(status_text, reply_markup=cancel_markup)
+            except Exception:
+                pass
+        except Exception as e:
+            logger.warning(f"Không thể gửi tin nhắn trạng thái cho Job #{job_id}: {e}")
+
+    if getattr(message, "reply_to_message", None) and message.reply_to_message.id in SNIFFED_TASKS_BY_MSG:
+        asyncio.create_task(auto_delete_message(message.reply_to_message, delay_seconds=2))
+
+    job.status_msg = status_msg
+    QUEUE_NOTIFY_EVENT.set()
+
+
+async def run_pipeline_job(job: DownloadJob):
+    """
+    Quy trình xử lý Job:
+    1. Giai đoạn Tải (Download): Chạy song song độc lập tối đa 2 job.
+    2. Giai đoạn Xử lý FFmpeg & Upload Telegram: Tuần tự thông qua UPLOAD_LOCK để bảo vệ CPU/RAM.
+    """
+    current_loop = asyncio.get_running_loop()
+    job.thumb_path = os.path.join(config.DOWNLOAD_DIR, f"thumb_job_{job.job_id}_{int(time.time())}.jpg")
+    cancel_markup = get_job_cancel_markup(job.job_id)
+
+    def is_cancelled():
+        return job.is_cancelled()
+
+    last_progress_edit = 0.0
+    is_editing_progress = False
+
+    def sync_progress_callback(text_to_show):
+        nonlocal last_progress_edit, is_editing_progress
+        now = time.time()
+        if is_editing_progress or (now - last_progress_edit < 4.0):
+            return
+        last_progress_edit = now
+
+        async def edit_coro():
+            nonlocal last_progress_edit, is_editing_progress
+            if not job.status_msg or is_editing_progress:
+                return
+            is_editing_progress = True
+            try:
+                await job.status_msg.edit_text(text_to_show, reply_markup=cancel_markup)
+            except errors.FloodWait as fw:
+                last_progress_edit = time.time() + fw.value
+            except Exception:
+                pass
+            finally:
+                is_editing_progress = False
+
+        asyncio.run_coroutine_threadsafe(edit_coro(), current_loop)
+
+    try:
+        user_id = job.chat_id
+        referer = job.stream_info.get("referer", "")
+        if not referer or referer == job.stream_info.get("url"):
+            referer = db.get_best_referer(user_id, job.stream_info["url"])
+
+        cancel_cmd_str = f"/cancel_{job.job_id}"
+
+        # ---------------- GIAI ĐOẠN 1: TẢI VỀ SONG SONG ----------------
+        if not job.download_started_at:
+            job.download_started_at = time.time()
+
+        target_stream_url = job.stream_info["url"]
+        if job.quality and job.stream_info.get("quality_urls"):
+            q_clean = job.quality.lower().strip()
+            q_with_p = q_clean if q_clean.endswith("p") else f"{q_clean}p"
+            q_without_p = q_clean.rstrip("p")
+            q_urls = job.stream_info["quality_urls"]
+            matched_url = q_urls.get(q_with_p) or q_urls.get(q_without_p)
+            if matched_url:
+                target_stream_url = matched_url
+
+        file_paths, downloaded_title = await current_loop.run_in_executor(
+            None,
+            download_stream,
+            target_stream_url,
+            referer,
+            job.stream_info.get("origin", ""),
+            job.stream_info.get("cookie", ""),
+            job.file_prefix,
+            config.DOWNLOAD_DIR,
+            sync_progress_callback,
+            is_cancelled,
+            job.quality,
+            cancel_cmd_str,
+            job.is_audio_only,
+            job.trim_start,
+            job.trim_end
+        )
+
+        job.download_ended_at = time.time()
+        job.file_paths = file_paths
+
+        if is_cancelled():
+            raise DownloadCancelledException()
+
+        final_title = job.page_title or downloaded_title or "Video"
+        total_parts = len(file_paths)
+
+        # Trích xuất poster gốc chất lượng cao nếu có
+        created_thumb = None
+        if job.thumb_url:
+            created_thumb = await current_loop.run_in_executor(
+                None, download_remote_poster, job.thumb_url, job.thumb_path
+            )
+
+        # Lấy địa chỉ lưu trữ cấu hình
+        vault_topics = db.get_topic_destinations()
+        group_id_val = vault_topics.get("group_id")
+        movie_gid_val = vault_topics.get("movie_group_id") or group_id_val
+
+        target_dest = "me"
+        target_thread_id = None
+        dest_title = "Saved Messages"
+
+        if not job.is_audio_only and vault_topics.get("topic_movie"):
+            try:
+                target_thread_id = int(vault_topics["topic_movie"])
+            except ValueError:
+                target_thread_id = None
+            try:
+                target_dest = int(movie_gid_val)
+            except ValueError:
+                target_dest = movie_gid_val
+            dest_title = f"Topic Movie #{target_thread_id}"
+        elif job.is_audio_only and vault_topics.get("topic_mp3") and group_id_val:
+            try:
+                target_thread_id = int(vault_topics["topic_mp3"])
+            except ValueError:
+                target_thread_id = None
+            try:
+                target_dest = int(group_id_val)
+            except ValueError:
+                target_dest = group_id_val
+            dest_title = f"Topic MP3 #{target_thread_id}"
+        elif group_id_val:
+            try:
+                target_dest = int(group_id_val)
+            except ValueError:
+                target_dest = group_id_val
+            dest_title = f"Nhóm Cloud ({target_dest})"
+        else:
+            raw_dest = db.get_upload_destination() or "me"
+            try:
+                target_dest = int(raw_dest)
+            except ValueError:
+                target_dest = raw_dest
+            dest_title = "Saved Messages" if str(target_dest) == "me" else f"Kênh/Chat ({target_dest})"
+
+        job.state = "WAITING_UPLOAD"
+        media_icon = "🎵" if job.is_audio_only else "🎬"
+        if job.status_msg:
+            try:
+                await job.status_msg.edit_text(
+                    f"⏳ <b>[Job #{job.job_id}] Tải về máy chủ hoàn tất!</b>\n"
+                    f"{media_icon} <b>{html.escape(final_title[:50])}</b>\n"
+                    f"⏳ Đang xếp hàng đợi lượt upload lên {dest_title}...",
+                    reply_markup=cancel_markup
+                )
+            except Exception:
+                pass
+
+        # ---------------- GIAI ĐOẠN 2: UPLOAD TUẦN TỰ ----------------
+        async with UPLOAD_LOCK:
+            if is_cancelled():
+                raise DownloadCancelledException()
+
+            job.state = "UPLOADING"
+            job.upload_started_at = time.time()
+
+            source_url = job.page_url or job.stream_info.get("referer") or job.stream_info.get("url")
+            clean_title, hashtags = clean_and_tag_title(final_title, source_url, job.quality)
+
+            if job.trim_start and job.trim_end:
+                if job.total_parts > 1:
+                    clean_title = f"{clean_title} [Đoạn {job.part_index}/{job.total_parts}]"
+                hashtags = f"{hashtags} #CatDoan".strip()
+
+            for idx, file_path in enumerate(file_paths, start=1):
+                if is_cancelled():
+                    raise DownloadCancelledException()
+
+                part_suffix = f" (Part {idx}/{total_parts})" if total_parts > 1 else ""
+                tracker = UploadTracker(job.status_msg, job_id=job.job_id, cancel_check=is_cancelled, dest_title=dest_title, is_audio=job.is_audio_only)
+
+                if job.is_audio_only:
+                    duration = int(get_media_duration(file_path) or 0)
+                    caption_lines = [f"🎵 <b>{html.escape(clean_title)}</b>"]
+                    if hashtags:
+                        caption_lines.append(hashtags)
+                    caption_lines.append(f"🔗 <code>{html.escape(source_url)}</code>{part_suffix}")
+                    caption = "\n".join(caption_lines)
+                    parsed_u = urlparse(source_url)
+                    performer = parsed_u.netloc or "Audio"
+                    audio_thumb = created_thumb if (created_thumb and os.path.exists(created_thumb)) else None
+
+                    safe_filename = re.sub(r'[\\/*?:"<>|]', '_', clean_title).strip()
+                    if part_suffix:
+                        safe_filename = f"{safe_filename}{part_suffix}"
+                    audio_filename = f"{safe_filename}.mp3"
+
+                    upload_kwargs = {
+                        "chat_id": target_dest,
+                        "audio": file_path,
+                        "caption": caption,
+                        "title": clean_title[:60],
+                        "performer": performer,
+                        "duration": duration,
+                        "thumb": audio_thumb,
+                        "file_name": audio_filename,
+                        "progress": tracker.callback
+                    }
+                    if target_thread_id is not None:
+                        upload_kwargs["reply_to_message_id"] = target_thread_id
+
+                    cur_size = os.path.getsize(file_path) if os.path.exists(file_path) else 0
+                    upload_timeout = max(900, min(2700, int(cur_size / (500 * 1024)) + 300))
+
+                    try:
+                        await asyncio.wait_for(user.send_audio(**upload_kwargs), timeout=upload_timeout)
+                    except asyncio.TimeoutError:
+                        raise TimeoutError(f"Upload audio bị quá thời gian cho phép ({upload_timeout}s)")
+                    except Exception as e:
+                        if "reply_to_message_id" in upload_kwargs:
+                            logger.warning(f"Lỗi gửi audio vào topic #{target_thread_id}: {e}. Thử gửi trực tiếp vào nhóm...")
+                            upload_kwargs.pop("reply_to_message_id", None)
+                            try:
+                                await asyncio.wait_for(user.send_audio(**upload_kwargs), timeout=upload_timeout)
+                            except asyncio.TimeoutError:
+                                raise TimeoutError(f"Upload audio bị quá thời gian cho phép ({upload_timeout}s)")
+                        else:
+                            raise
+                else:
+                    duration, width, height = get_video_metadata(file_path)
+                    if not created_thumb:
+                        created_thumb = generate_thumbnail(file_path, job.thumb_path, duration)
+                    caption_lines = [f"🎬 <b>{html.escape(clean_title)}</b>"]
+                    if hashtags:
+                        caption_lines.append(hashtags)
+                    caption_lines.append(f"🔗 <code>{html.escape(source_url)}</code>{part_suffix}")
+                    caption = "\n".join(caption_lines)
+
+                    safe_video_name = re.sub(r'[\\/*?:"<>|]', '_', clean_title).strip()
+                    if part_suffix:
+                        safe_video_name = f"{safe_video_name}{part_suffix}"
+                    video_filename = f"{safe_video_name}.mp4"
+
+                    upload_kwargs = {
+                        "chat_id": target_dest,
+                        "video": file_path,
+                        "caption": caption,
+                        "duration": duration,
+                        "width": width,
+                        "height": height,
+                        "thumb": created_thumb,
+                        "file_name": video_filename,
+                        "supports_streaming": True,
+                        "progress": tracker.callback
+                    }
+                    if target_thread_id is not None:
+                        upload_kwargs["reply_to_message_id"] = target_thread_id
+
+                    cur_size = os.path.getsize(file_path) if os.path.exists(file_path) else 0
+                    upload_timeout = max(900, min(2700, int(cur_size / (500 * 1024)) + 300))
+
+                    try:
+                        await asyncio.wait_for(user.send_video(**upload_kwargs), timeout=upload_timeout)
+                    except asyncio.TimeoutError:
+                        raise TimeoutError(f"Upload video bị quá thời gian cho phép ({upload_timeout}s)")
+                    except Exception as e:
+                        if "reply_to_message_id" in upload_kwargs:
+                            logger.warning(f"Lỗi gửi video vào topic #{target_thread_id}: {e}. Thử gửi trực tiếp vào nhóm...")
+                            upload_kwargs.pop("reply_to_message_id", None)
+                            try:
+                                await asyncio.wait_for(user.send_video(**upload_kwargs), timeout=upload_timeout)
+                            except asyncio.TimeoutError:
+                                raise TimeoutError(f"Upload video bị quá thời gian cho phép ({upload_timeout}s)")
+                        else:
+                            raise
+
+            job.state = "COMPLETED"
+            job.completed_at = time.time()
+            total_bytes_downloaded = sum(os.path.getsize(fp) for fp in file_paths if os.path.exists(fp))
+            try:
+                db.record_download(job.chat_id, clean_title, total_bytes_downloaded)
+            except Exception:
+                pass
+
+            size_text = format_bytes(total_bytes_downloaded)
+
+            total_time = max(0.0, job.completed_at - job.created_at)
+            dl_time = max(0.0, (job.download_ended_at - job.download_started_at)) if (job.download_started_at and job.download_ended_at) else 0.0
+            up_time = max(0.0, (job.completed_at - job.upload_started_at)) if job.upload_started_at else 0.0
+            queue_wait = max(0.0, (job.download_started_at - job.created_at)) if (job.download_started_at and job.download_started_at > job.created_at) else 0.0
+
+            time_parts = []
+            if queue_wait >= 5:
+                time_parts.append(f"Chờ: <code>{format_duration(queue_wait)}</code>")
+            if dl_time > 0:
+                time_parts.append(f"Tải: <code>{format_duration(dl_time)}</code>")
+            if up_time > 0:
+                time_parts.append(f"Upload: <code>{format_duration(up_time)}</code>")
+
+            time_detail = f" ({' | '.join(time_parts)})" if time_parts else ""
+            total_time_text = f"⏱ <b>Tổng thời gian:</b> <code>{format_duration(total_time)}</code>{time_detail}"
+
+            media_icon = "🎵" if job.is_audio_only else "🎬"
+            if job.status_msg:
+                try:
+                    await job.status_msg.edit_text(
+                        f"🎉 <b>[Job #{job.job_id}] Đã lưu thành công vào {dest_title}!</b>\n"
+                        f"{media_icon} <b>{html.escape(clean_title)}</b>\n"
+                        f"🏷 {hashtags}\n"
+                        f"📦 Dung lượng: <code>{size_text}</code> | <code>{len(file_paths)} file</code>\n"
+                        f"{total_time_text}\n"
+                        f"🔗 Nguồn: <code>{html.escape(source_url)}</code>\n\n"
+                        f"🗑 <i>Thông báo này sẽ tự động xóa sau 30 giây để tránh trôi tin nhắn.</i>",
+                        reply_markup=None
+                    )
+                    asyncio.create_task(auto_delete_message(job.status_msg, delay_seconds=30))
+                except Exception:
+                    pass
+
+    except (asyncio.CancelledError, DownloadCancelledException):
+        job.state = "CANCELLED"
+        elapsed = time.time() - job.created_at
+        if job.status_msg:
+            try:
+                await job.status_msg.edit_text(
+                    f"🛑 <b>[Job #{job.job_id}] Đã bị hủy bỏ thành công.</b>\n"
+                    f"🎬 <b>{html.escape(job.page_title[:50])}</b>\n"
+                    f"⏱ Đã chạy: <code>{format_duration(elapsed)}</code>\n\n"
+                    f"🗑 <i>Thông báo này sẽ tự động xóa sau 15 giây.</i>",
+                    reply_markup=None
+                )
+                asyncio.create_task(auto_delete_message(job.status_msg, delay_seconds=15))
+            except Exception:
+                pass
+
+    except Exception as e:
+        job.state = "ERROR"
+        import traceback
+        full_tb = traceback.format_exc()
+        print(f"Pipeline error for job #{job.job_id}:\n{full_tb}", flush=True)
+
+        lines = [line.strip() for line in full_tb.splitlines() if line.strip()]
+        clean_lines = [l for l in lines if not l.startswith("^")]
+        error_detail = clean_lines[-1] if clean_lines else repr(e)
+        clean_err = html.escape(re.sub(r'\x1b\[[0-9;]*[a-zA-Z]', '', error_detail))
+
+        if job.status_msg:
+            try:
+                await job.status_msg.edit_text(
+                    f"❌ <b>[Job #{job.job_id}] Gặp sự cố:</b>\n<code>{clean_err[:350]}</code>\n"
+                    f"👉 Bạn có thể thử lại hoặc chọn luồng khác.\n\n"
+                    f"🗑 <i>Thông báo lỗi này sẽ tự động xóa sau 60 giây.</i>",
+                    reply_markup=None
+                )
+                asyncio.create_task(auto_delete_message(job.status_msg, delay_seconds=60))
+            except Exception:
+                pass
+
+    finally:
+        for f in job.file_paths:
+            if os.path.exists(f):
+                try:
+                    os.remove(f)
+                except Exception:
+                    pass
+
+        if os.path.exists(job.thumb_path):
+            try:
+                os.remove(job.thumb_path)
+            except Exception:
+                pass
+
+        pattern = os.path.join(config.DOWNLOAD_DIR, f"{job.file_prefix}*")
+        for temp_f in glob.glob(pattern):
+            try:
+                os.remove(temp_f)
+            except Exception:
+                pass
+
+        ACTIVE_JOBS.pop(job.job_id, None)
+        ALL_JOBS.pop(job.job_id, None)
+        QUEUE_NOTIFY_EVENT.set()
+
+
+async def queue_worker_loop():
+    """Dispatcher điều phối tải song song tối đa 2 job cùng lúc kèm phanh an toàn đĩa"""
+    while True:
+        try:
+            active_running = [
+                j for j in ACTIVE_JOBS.values()
+                if j.state in ("DOWNLOADING", "WAITING_UPLOAD", "UPLOADING") and not j.is_cancelled()
+            ]
+
+            queued_jobs = [
+                j for j in ALL_JOBS.values()
+                if j.state == "QUEUED" and not j.is_cancelled() and j.job_id not in ACTIVE_JOBS
+            ]
+            queued_jobs.sort(key=lambda x: getattr(x, "created_at", 0))
+
+            if len(active_running) < MAX_CONCURRENT_DOWNLOADS and queued_jobs:
+                total, used, free = shutil.disk_usage(config.BASE_DIR)
+                free_gb = free / (1024 ** 3)
+
+                # Phanh an toàn đĩa: Nếu đang có 1 job chạy và đĩa trống dưới 4 GB, đợi job 1 upload và dọn đĩa
+                if len(active_running) >= 1 and free_gb < MIN_FREE_DISK_GB:
+                    await asyncio.sleep(2)
+                    continue
+
+                job = queued_jobs[0]
+                if job.is_cancelled():
+                    job.state = "CANCELLED"
+                    ALL_JOBS.pop(job.job_id, None)
+                    continue
+
+                ACTIVE_JOBS[job.job_id] = job
+                job.state = "DOWNLOADING"
+                job.download_started_at = time.time()
+                cancel_markup = get_job_cancel_markup(job.job_id)
+                slot_num = len(active_running) + 1
+
+                start_text = (
+                    f"🚀 <b>[Job #{job.job_id}] Bắt đầu tải song song (Slot {slot_num}/{MAX_CONCURRENT_DOWNLOADS})!</b>\n"
+                    f"🎬 <b>{html.escape(job.page_title[:50])}</b>\n"
+                    f"⏳ Đang kết nối server và lấy dữ liệu...\n"
+                    f"👉 Bấm nút bên dưới để hủy ngay tác vụ này."
+                )
+
+                if not job.status_msg and job.chat_id:
+                    try:
+                        job.status_msg = await bot.send_message(
+                            job.chat_id,
+                            start_text,
+                            reply_markup=cancel_markup
+                        )
+                    except errors.FloodWait as fw:
+                        await asyncio.sleep(fw.value + 1)
+                        try:
+                            job.status_msg = await bot.send_message(
+                                job.chat_id,
+                                start_text,
+                                reply_markup=cancel_markup
+                            )
+                        except Exception:
+                            pass
+                    except Exception:
+                        pass
+                elif job.status_msg:
+                    try:
+                        await job.status_msg.edit_text(
+                            start_text,
+                            reply_markup=cancel_markup
+                        )
+                    except errors.FloodWait as fw:
+                        await asyncio.sleep(fw.value + 1)
+                        try:
+                            await job.status_msg.edit_text(
+                                start_text,
+                                reply_markup=cancel_markup
+                            )
+                        except Exception:
+                            pass
+                    except Exception:
+                        pass
+
+                job_task = asyncio.create_task(run_pipeline_job(job))
+                job.async_task = job_task
+            else:
+                try:
+                    await asyncio.wait_for(QUEUE_NOTIFY_EVENT.wait(), timeout=1.0)
+                except asyncio.TimeoutError:
+                    pass
+                finally:
+                    QUEUE_NOTIFY_EVENT.clear()
+        except Exception as e:
+            print(f"Queue dispatcher error: {e}", flush=True)
+            await asyncio.sleep(1)
+

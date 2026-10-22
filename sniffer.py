@@ -181,12 +181,19 @@ def cleanup_zombie_playwright_browsers():
     """Dọn dẹp triệt để các tiến trình Chrome/Chromium zombie mồ côi do Playwright để lại để chống leak RAM"""
     try:
         import psutil
-        for proc in psutil.process_iter(['pid', 'name', 'cmdline']):
+        for proc in psutil.process_iter(['pid', 'name', 'cmdline', 'ppid']):
             try:
                 name = proc.info.get('name') or ''
                 if name.lower() in ('chrome.exe', 'chromium.exe', 'chrome', 'chromium'):
-                    cmdline = " ".join(proc.info.get('cmdline') or [])
-                    if 'playwright_chromiumdev_profile' in cmdline:
+                    cmdline = " ".join(proc.info.get('cmdline') or []).lower()
+                    is_pw = ('playwright' in cmdline or
+                             'playwright_chromiumdev_profile' in cmdline or
+                             '--remote-debugging-pipe' in cmdline)
+                    ppid = proc.info.get('ppid')
+                    parent_dead = not psutil.pid_exists(ppid) if ppid else True
+                    if is_pw and parent_dead:
+                        proc.kill()
+                    elif 'playwright_chromiumdev_profile' in cmdline:
                         proc.kill()
             except (psutil.NoSuchProcess, psutil.AccessDenied):
                 pass

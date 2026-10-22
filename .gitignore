@@ -54,6 +54,10 @@ ffprobe.exe
 *.exe
 bin/
 
+# Backups & Scratch
+*_backup.py
+main_backup.py
+
 # IDEs & Editor configs
 .vscode/
 .idea/
