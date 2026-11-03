@@ -8,6 +8,7 @@ from pyrogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton, 
 
 import config
 import db
+from downloader import format_time, parse_time_to_seconds
 from modules.core import bot, user, CONTROL_CHATS
 from modules.helpers import build_reply_keyboard, auto_delete_message, is_authorized_admin
 
@@ -18,11 +19,19 @@ SYNC_TASK_STATE = {
 }
 
 def get_message_duration(msg: Message) -> int:
-    """Lấy thời lượng video từ Message (tính bằng giây)"""
+    """Lấy thời lượng video/audio từ Message (tính bằng giây)"""
     if not msg:
         return 0
     if msg.video and getattr(msg.video, "duration", None):
         return int(msg.video.duration)
+    if msg.audio and getattr(msg.audio, "duration", None):
+        return int(msg.audio.duration)
+    if msg.voice and getattr(msg.voice, "duration", None):
+        return int(msg.voice.duration)
+    if msg.animation and getattr(msg.animation, "duration", None):
+        return int(msg.animation.duration)
+    if msg.video_note and getattr(msg.video_note, "duration", None):
+        return int(msg.video_note.duration)
     if msg.document:
         for attr in getattr(msg.document, "attributes", []) or []:
             dur = getattr(attr, "duration", None)
@@ -653,57 +662,224 @@ async def cb_cancel_sync_saved(client: Client, callback_query: CallbackQuery):
         await callback_query.answer("Không có tiến trình nào đang chạy.", show_alert=False)
 
 
-async def execute_delete_messages(client: Client, message: Message):
-    """Xóa N tin nhắn mới nhất tại chat hiện tại ('dùng ở đâu thì xóa ở đấy')"""
-    text = (message.text or "").strip()
-    parts = text.split()
-    
-    count = 1
-    if len(parts) >= 2:
-        try:
-            count = int(parts[1])
-        except ValueError:
+def parse_del_args(text: str) -> tuple:
+    """
+    Phân tích linh hoạt cú pháp lệnh /del để trích xuất bộ lọc:
+    - /del vid <10p          -> video có thời lượng < 10 phút, tất cả
+    - /del vid <10p 20       -> video < 10 phút, tối đa 20 tin
+    - /del text all          -> tất cả tin nhắn thuần text
+    - /del text 50           -> tối đa 50 tin nhắn text
+    - /del vid all           -> tất cả video
+    - /del photo 10          -> 10 ảnh
+    - /del audio <5p         -> audio < 5 phút
+    - /del bot all           -> tất cả tin nhắn từ bot
+    - /del all               -> tất cả tin nhắn trong phạm vi quét
+    - /del 20                -> 20 tin nhắn gần nhất bất kỳ
+    - /del                   -> 1 tin nhắn gần nhất
+    Trả về: (msg_type, dur_op, dur_sec, dur_raw, count)
+    """
+    raw_cmd = re.sub(r"^[/.!](?:del|delete|purge)(?:@\w+)?\s*", "", text or "", flags=re.IGNORECASE).strip()
+    dur_op, dur_sec, dur_raw = None, None, None
+    m_dur = re.search(r"([<>]=?|==|=)\s*([0-9a-zA-Z.:]+)", raw_cmd)
+    if m_dur:
+        dur_op = m_dur.group(1)
+        dur_raw = m_dur.group(2)
+        dur_sec = parse_time_to_seconds(dur_raw)
+        raw_cmd = raw_cmd[:m_dur.start()] + " " + raw_cmd[m_dur.end():]
+
+    tokens = raw_cmd.strip().lower().split()
+    msg_type = None
+    count = None
+
+    for t in tokens:
+        if t in ("vid", "video", "phim", "clip"):
+            msg_type = "video"
+        elif t in ("text", "txt", "tinnhan", "chu"):
+            msg_type = "text"
+        elif t in ("photo", "pic", "anh", "image"):
+            msg_type = "photo"
+        elif t in ("audio", "mp3", "nhac", "music", "voice"):
+            msg_type = "audio"
+        elif t == "media":
+            msg_type = "media"
+        elif t in ("bot", "bots"):
+            msg_type = "bot"
+        elif t in ("all", "tatca", "full"):
+            count = "all"
+        elif t.isdigit():
+            count = int(t)
+
+    if count is None:
+        if dur_sec is not None or msg_type is not None:
+            count = "all"
+        else:
             count = 1
 
-    if count <= 0:
+    return msg_type, dur_op, dur_sec, dur_raw, count
+
+
+def check_message_matches(msg: Message, msg_type: str, dur_op: str, dur_sec: float, topic_id: int = None) -> bool:
+    """Kiểm tra một tin nhắn có thỏa mãn các tiêu chí lọc (topic, type, duration) không"""
+    if not msg:
+        return False
+
+    # 1. Topic check: Nếu lệnh chạy trong 1 topic thì chỉ match tin nhắn của topic đó
+    if topic_id is not None:
+        msg_topic = getattr(msg, "message_thread_id", None)
+        if msg_topic != topic_id:
+            return False
+
+    # 2. Phân loại tin nhắn
+    is_video = bool(msg.video or msg.animation or msg.video_note or (msg.document and (
+        (getattr(msg.document, "mime_type", "") or "").startswith("video/") or
+        (getattr(msg.document, "file_name", "") or "").lower().endswith((".mp4", ".mkv", ".mov", ".avi", ".webm", ".ts", ".flv"))
+    )))
+    is_photo = bool(msg.photo)
+    is_audio = bool(msg.audio or msg.voice or (msg.document and (
+        (getattr(msg.document, "mime_type", "") or "").startswith("audio/") or
+        (getattr(msg.document, "file_name", "") or "").lower().endswith((".mp3", ".m4a", ".aac", ".flac", ".wav", ".ogg", ".opus"))
+    )))
+    is_media = bool(is_video or is_photo or is_audio or msg.document or msg.sticker)
+    is_text = bool((msg.text or (msg.caption and not is_media)) and not is_media)
+    is_bot = bool(msg.from_user and msg.from_user.is_bot)
+
+    if msg_type == "video" and not is_video:
+        return False
+    elif msg_type == "text" and not is_text:
+        return False
+    elif msg_type == "photo" and not is_photo:
+        return False
+    elif msg_type == "audio" and not is_audio:
+        return False
+    elif msg_type == "media" and not is_media:
+        return False
+    elif msg_type == "bot" and not is_bot:
+        return False
+
+    # 3. Kiểm tra điều kiện thời lượng (nếu có)
+    if dur_sec is not None and dur_op is not None:
+        dur = get_message_duration(msg)
+        if dur <= 0:
+            return False
+
+        if dur_op == "<":
+            if not (dur < dur_sec):
+                return False
+        elif dur_op in ("<=", "=<"):
+            if not (dur <= dur_sec):
+                return False
+        elif dur_op == ">":
+            if not (dur > dur_sec):
+                return False
+        elif dur_op in (">=", "=>"):
+            if not (dur >= dur_sec):
+                return False
+        elif dur_op in ("==", "="):
+            if abs(dur - dur_sec) > 2.0:
+                return False
+
+    return True
+
+
+async def execute_delete_messages(client: Client, message: Message):
+    """
+    Xóa tin nhắn linh hoạt tại chat/kênh hiện tại với hỗ trợ bộ lọc đa năng:
+    - Loại: vid/text/photo/audio/media/bot
+    - Thời lượng: <10p, >30m, <=15p...
+    - Số lượng: [N] hoặc all (quét tối đa 500 tin)
+    """
+    text = (message.text or "").strip()
+    msg_type, dur_op, dur_sec, dur_raw, count = parse_del_args(text)
+
+    if isinstance(count, int) and count <= 0:
         await message.reply_text("⚠️ Số lượng tin nhắn cần xóa phải lớn hơn 0.")
         return
 
     chat_id = message.chat.id
-    status_msg = await message.reply_text(f"⏳ Đang thu thập và xóa {count} tin nhắn gần nhất...")
+    topic_id = getattr(message, "message_thread_id", None) or getattr(message, "topic_id", None)
 
-    msg_ids = []
+    # Xây dựng mô tả bộ lọc để hiển thị cho người dùng
+    filter_descs = []
+    type_names = {
+        "video": "🎬 Video",
+        "text": "💬 Text",
+        "photo": "🖼 Photo",
+        "audio": "🎵 Audio/MP3",
+        "media": "📦 Media",
+        "bot": "🤖 Bot",
+    }
+    if msg_type:
+        filter_descs.append(f"Loại: <b>{type_names.get(msg_type, msg_type)}</b>")
+    if dur_op and dur_raw:
+        filter_descs.append(f"Thời lượng: <code>{dur_op} {dur_raw}</code>")
+    if topic_id:
+        filter_descs.append(f"Topic: <code>#{topic_id}</code>")
+    count_label = "Tất cả (tối đa 500)" if count == "all" else f"Tối đa {count} tin"
+    filter_descs.append(f"Số lượng: <code>{count_label}</code>")
+    filter_info = " | ".join(filter_descs)
+
+    status_msg = await message.reply_text(f"⏳ Đang quét và lọc tin nhắn ({filter_info})...")
+
+    # Giới hạn quét lịch sử
+    scan_limit = 500 if count == "all" else min(1000, max(int(count) * 6, 200))
+    trigger_msg_id = message.id
+    matching_msg_ids = []
+
+    # Quét lịch sử: ưu tiên user client, fallback client (bot)
     try:
-        async for m in user.get_chat_history(chat_id, limit=count + 5):
+        async for m in user.get_chat_history(chat_id, limit=scan_limit):
             if status_msg and m.id == status_msg.id:
                 continue
-            msg_ids.append(m.id)
-            if len(msg_ids) >= count:
-                break
+            if m.id == trigger_msg_id:
+                continue
+            if check_message_matches(m, msg_type, dur_op, dur_sec, topic_id=topic_id):
+                matching_msg_ids.append(m.id)
+                if isinstance(count, int) and len(matching_msg_ids) >= count:
+                    break
     except Exception:
+        matching_msg_ids.clear()
         try:
-            async for m in client.get_chat_history(chat_id, limit=count + 5):
+            async for m in client.get_chat_history(chat_id, limit=scan_limit):
                 if status_msg and m.id == status_msg.id:
                     continue
-                msg_ids.append(m.id)
-                if len(msg_ids) >= count:
-                    break
+                if m.id == trigger_msg_id:
+                    continue
+                if check_message_matches(m, msg_type, dur_op, dur_sec, topic_id=topic_id):
+                    matching_msg_ids.append(m.id)
+                    if isinstance(count, int) and len(matching_msg_ids) >= count:
+                        break
         except Exception as e:
             await status_msg.edit_text(f"❌ Không thể đọc lịch sử tin nhắn: {e}")
             return
 
-    if not msg_ids:
-        await status_msg.edit_text("ℹ️ Không tìm thấy tin nhắn nào để xóa.")
+    # Nếu người dùng reply trực tiếp vào 1 tin nhắn và dùng /del (không có bộ lọc phức tạp)
+    if not msg_type and not dur_sec and count == 1 and message.reply_to_message:
+        replied_id = message.reply_to_message.id
+        if replied_id != status_msg.id and replied_id not in matching_msg_ids:
+            matching_msg_ids.insert(0, replied_id)
+
+    if not matching_msg_ids:
+        final_msg = await status_msg.edit_text(f"ℹ️ Không tìm thấy tin nhắn nào thỏa mãn bộ lọc:\n{filter_info}")
+        try:
+            await message.delete()
+        except Exception:
+            pass
+        asyncio.create_task(auto_delete_message(final_msg, delay_seconds=6))
         return
+
+    # Chuẩn bị danh sách xóa: bao gồm cả tin nhắn lệnh gọi /del
+    all_to_delete = list(matching_msg_ids)
+    if trigger_msg_id not in all_to_delete and trigger_msg_id != status_msg.id:
+        all_to_delete.append(trigger_msg_id)
 
     deleted_total = 0
     chunk_size = 100
-    for i in range(0, len(msg_ids), chunk_size):
-        chunk = msg_ids[i:i + chunk_size]
+    for i in range(0, len(all_to_delete), chunk_size):
+        chunk = all_to_delete[i:i + chunk_size]
         success = False
         try:
             await user.delete_messages(chat_id=chat_id, message_ids=chunk)
-            deleted_total += len(chunk)
+            deleted_total += len([mid for mid in chunk if mid in matching_msg_ids])
             success = True
         except Exception:
             pass
@@ -711,13 +887,16 @@ async def execute_delete_messages(client: Client, message: Message):
         if not success:
             try:
                 await client.delete_messages(chat_id=chat_id, message_ids=chunk)
-                deleted_total += len(chunk)
+                deleted_total += len([mid for mid in chunk if mid in matching_msg_ids])
             except Exception as e:
                 print(f"[Del Error] {e}", flush=True)
 
-        await asyncio.sleep(0.4)
+        await asyncio.sleep(0.3)
 
-    final_msg = await status_msg.edit_text(f"🗑 <b>Đã xóa thành công {deleted_total} tin nhắn!</b>")
+    final_msg = await status_msg.edit_text(
+        f"🗑 <b>Đã xóa thành công {deleted_total} tin nhắn!</b>\n"
+        f"🔍 <b>Bộ lọc:</b> {filter_info}"
+    )
     asyncio.create_task(auto_delete_message(final_msg, delay_seconds=5))
 
 
@@ -732,5 +911,8 @@ async def bot_cmd_del(client: Client, message: Message):
 
 @user.on_message((filters.me | filters.outgoing) & filters.command(["del", "delete", "purge"], prefixes=["/", "."]))
 async def user_cmd_del(client: Client, message: Message):
+    raw_text = getattr(message, "text", "") or ""
+    if message.chat.id in CONTROL_CHATS and raw_text.startswith(("/", ".")):
+        return
     await execute_delete_messages(client, message)
 

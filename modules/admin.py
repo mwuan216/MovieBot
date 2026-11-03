@@ -6,7 +6,12 @@ import shutil
 from datetime import datetime
 from pyrogram import Client, filters
 from pyrogram.enums import ChatType
-from pyrogram.types import Message
+from pyrogram.types import (
+    Message,
+    CallbackQuery,
+    InlineKeyboardMarkup,
+    InlineKeyboardButton
+)
 
 import config
 import db
@@ -30,8 +35,11 @@ from modules.core import (
 from modules.helpers import (
     is_authorized_admin,
     build_reply_keyboard,
+    build_inline_menu_markup,
     build_id_info,
-    auto_delete_message
+    auto_delete_message,
+    register_bot_commands,
+    delete_bot_commands
 )
 from modules.jobs import (
     cancel_specific_job,
@@ -86,50 +94,83 @@ async def user_cmd_get_id(client: Client, message: Message):
                 print(f"[user_cmd_get_id error] {e}", flush=True)
 
 
+HELP_TEXT = (
+    "🎬 <b>BOT DOWNLOAD VIDEO TELEGRAM PRO (DUAL-ENGINE)</b> 🚀\n"
+    "──────────────────────\n"
+    "💡 <b>Tính năng mới nâng cấp:</b>\n"
+    "1️⃣ <b>Tải song song 2 luồng:</b> Tối ưu tốc độ, chống nghẽn đĩa và upload tuần tự.\n"
+    "2️⃣ <b>Poster xịn & Hashtags:</b> Tự động lấy poster bìa gốc làm thumbnail, lọc sạch tiêu đề và gắn #Hashtag tìm kiếm.\n"
+    "3️⃣ <b>Tách Audio MP3:</b> Bấm nút <code>🎵 MP3</code> dưới luồng để chỉ tải âm thanh 192k.\n"
+    "4️⃣ <b>Chọn đoạn muốn tải (Video dài):</b> Bấm nút <code>✂️ Chọn đoạn</code> hoặc lệnh <code>/cut &lt;start&gt; &lt;end&gt;</code> (vd: <code>/cut 10:00 25:00</code>). Tải trực tiếp phân đoạn từ server, <b>tránh download cả video dài nhiều tiếng</b>!\n"
+    "5️⃣ <b>Tùy chọn nơi lưu:</b> Lưu vào Saved Messages hoặc Kênh riêng với <code>/dest</code>.\n"
+    "6️⃣ <b>Tăng tốc Aria2c:</b> Tải đa luồng phân đoạn bứt phá băng thông.\n"
+    "7️⃣ <b>Kho Cookie Vault:</b> Gửi file <code>cookies.txt</code> hoặc lệnh <code>/set_cookie</code> để vượt rào.\n"
+    "──────────────────────\n"
+    "🛠 <b>Lệnh nhanh:</b>\n"
+    "🎬 <code>/mode [movie|mp3]</code> — Chuyển chế độ Tải Phim hoặc Tải Nhạc MP3\n"
+    "✂️ <code>/cut [start] [end]</code> — Chọn đoạn tải (tránh tải cả video dài)\n"
+    "📋 <code>/queue</code> — Xem tiến trình và hàng đợi\n"
+    "🎯 <code>/dest [id|me]</code> — Cài đặt nơi lưu video\n"
+    "🍪 <code>/cookies</code> — Quản lý kho Cookie\n"
+    "🛑 <code>/cancel_1</code> — Hủy Job #1 (hoặc bấm nút dưới tin nhắn)\n"
+    "🛑 <code>/cancel_all</code> — Hủy toàn bộ hàng đợi\n"
+    "📊 <code>/status</code> — Thống kê VPS & Ổ cứng\n"
+    "🗑 <code>/del [số_lượng|all] [loại] [thời_lượng]</code> — Xóa tin nhắn linh hoạt (vd: <code>/del vid &lt;10p</code>, <code>/del text all</code>, <code>/del 20</code>)\n"
+    "🧹 <code>/clean</code> — Dọn file tạm\n"
+    "📜 <code>/log [số_dòng|file]</code> — Xem trực tiếp hoặc tải 500 dòng log gần nhất\n"
+    "⚙️ <code>/source</code> — Quản lý Referer chống chặn\n"
+    "🔄 <code>/sync_vid &lt;link|id|@kênh&gt; [số_lượng]</code> — Forward phim từ Kênh/Group (kể cả kênh cấm chat) ➔ Topic Movie\n"
+    "⌨️ <code>/set_commands [private|default]</code> — Đồng bộ menu lệnh (dùng <code>private</code> để nhóm không hiện @bot)\n"
+    "🗑 <code>/del_commands</code> — Xóa danh sách menu lệnh nhanh khỏi Telegram\n"
+    "🧠 <code>/anti &lt;prompt&gt;</code> — Ra lệnh cho Antigravity AI code trực tiếp trên VPS\n"
+)
+
+
+def generate_dest_text() -> str:
+    cur_dest = db.get_upload_destination()
+    topics = db.get_topic_destinations()
+    topic_info = ""
+    m_gid = topics.get("movie_group_id") or topics.get("group_id")
+    if topics.get("group_id") or topics.get("movie_group_id"):
+        topic_info = (
+            f"☁️ <b>CẤU HÌNH TOPIC LƯU TRỮ:</b>\n"
+            f"• 🎬 <b>Topic Movie:</b> Nhóm <code>{m_gid}</code> | Topic <code>#{topics.get('topic_movie') or 'Chưa đặt'}</code>\n"
+            f"• 🎵 <b>Topic MP3:</b> Nhóm <code>{topics.get('group_id')}</code> | Topic <code>#{topics.get('topic_mp3') or 'Chưa đặt'}</code>\n"
+            f"• 🖼 <b>Topic Photo:</b> Nhóm <code>{topics.get('group_id')}</code> | Topic <code>#{topics.get('topic_photo') or 'Chưa đặt'}</code>\n"
+            f"──────────────────────\n"
+        )
+    dest_label = "Saved Messages ('me')" if cur_dest == "me" else f"Kênh/Chat ID: <code>{cur_dest}</code>"
+    return (
+        f"🎯 <b>NƠI LƯU TRỮ HIỆN TẠI:</b>\n"
+        f"──────────────────────\n"
+        f"{topic_info}"
+        f"📍 <b>Chế độ mặc định chung:</b> {dest_label}\n"
+        f"──────────────────────\n"
+        f"💡 <b>Lệnh cấu hình:</b>\n"
+        f"• Lưu vào Saved Messages: <code>/dest me</code>\n"
+        f"• Đổi Topic Movie: <code>/dest movie &lt;topic_id&gt;</code>\n"
+        f"• Đổi Topic MP3: <code>/dest mp3 &lt;topic_id&gt;</code>\n"
+        f"• Đổi Group Cloud: <code>/dest group &lt;group_id&gt;</code>\n\n"
+        f"<i>(Lưu ý: Userbot của bạn phải là thành viên/admin của nhóm để có quyền gửi file)</i>"
+    )
+
 @bot.on_message(ALLOWED_GROUP_FILTER & (filters.command(["start", "help", "menu"]) | filters.regex(r"^❓ Trợ giúp$")))
 async def cmd_help(client: Client, message: Message):
-    help_text = (
-        "🎬 <b>BOT DOWNLOAD VIDEO TELEGRAM PRO (DUAL-ENGINE)</b> 🚀\n"
-        "──────────────────────\n"
-        "💡 <b>Tính năng mới nâng cấp:</b>\n"
-        "1️⃣ <b>Tải song song 2 luồng:</b> Tối ưu tốc độ, chống nghẽn đĩa và upload tuần tự.\n"
-        "2️⃣ <b>Poster xịn & Hashtags:</b> Tự động lấy poster bìa gốc làm thumbnail, lọc sạch tiêu đề và gắn #Hashtag tìm kiếm.\n"
-        "3️⃣ <b>Tách Audio MP3:</b> Bấm nút <code>🎵 MP3</code> dưới luồng để chỉ tải âm thanh 192k.\n"
-        "4️⃣ <b>Chọn đoạn muốn tải (Video dài):</b> Bấm nút <code>✂️ Chọn đoạn</code> hoặc lệnh <code>/cut &lt;start&gt; &lt;end&gt;</code> (vd: <code>/cut 10:00 25:00</code>). Tải trực tiếp phân đoạn từ server, <b>tránh download cả video dài nhiều tiếng</b>!\n"
-        "5️⃣ <b>Tùy chọn nơi lưu:</b> Lưu vào Saved Messages hoặc Kênh riêng với <code>/dest</code>.\n"
-        "6️⃣ <b>Tăng tốc Aria2c:</b> Tải đa luồng phân đoạn bứt phá băng thông.\n"
-        "7️⃣ <b>Kho Cookie Vault:</b> Gửi file <code>cookies.txt</code> hoặc lệnh <code>/set_cookie</code> để vượt rào.\n"
-        "──────────────────────\n"
-        "🛠 <b>Lệnh nhanh:</b>\n"
-        "🎬 <code>/mode [movie|mp3]</code> — Chuyển chế độ Tải Phim hoặc Tải Nhạc MP3\n"
-        "✂️ <code>/cut [start] [end]</code> — Chọn đoạn tải (tránh tải cả video dài)\n"
-        "📋 <code>/queue</code> — Xem tiến trình và hàng đợi\n"
-        "🎯 <code>/dest [id|me]</code> — Cài đặt nơi lưu video\n"
-        "🍪 <code>/cookies</code> — Quản lý kho Cookie\n"
-        "🛑 <code>/cancel_1</code> — Hủy Job #1 (hoặc bấm nút dưới tin nhắn)\n"
-        "🛑 <code>/cancel_all</code> — Hủy toàn bộ hàng đợi\n"
-        "📊 <code>/status</code> — Thống kê VPS & Ổ cứng\n"
-        "🗑 <code>/del [số_lượng]</code> — Xóa N tin nhắn mới nhất tại chat/kênh hiện tại\n"
-        "🧹 <code>/clean</code> — Dọn file tạm\n"
-        "📜 <code>/log [số_dòng|file]</code> — Xem trực tiếp hoặc tải 500 dòng log gần nhất\n"
-        "⚙️ <code>/source</code> — Quản lý Referer chống chặn\n"
-        "🔄 <code>/sync_vid &lt;link|id|@kênh&gt; [số_lượng]</code> — Forward phim từ Kênh/Group (kể cả kênh cấm chat) ➔ Topic Movie\n"
-        "🧠 <code>/anti &lt;prompt&gt;</code> — Ra lệnh cho Antigravity AI code trực tiếp trên VPS\n"
-    )
-    await message.reply_text(help_text, reply_markup=build_reply_keyboard())
+    await message.reply_text(HELP_TEXT, reply_markup=build_inline_menu_markup())
 
 
 @bot.on_message(ALLOWED_GROUP_FILTER & (filters.command(["dest", "destination"]) | filters.regex(r"^🎯 Nơi lưu$")))
 async def cmd_dest(client: Client, message: Message):
-    cmd_parts = message.text.strip().split() if message.text else []
+    cmd_parts = message.command if hasattr(message, "command") and message.command else (message.text.strip().split() if message.text else [])
+    is_btn_click = bool(message.text and message.text.startswith("🎯"))
     
-    if len(cmd_parts) >= 2 and not message.text.startswith("🎯"):
+    if len(cmd_parts) >= 2 and not is_btn_click:
         sender_id = message.from_user.id if message.from_user else None
         if sender_id and not is_authorized_admin(sender_id):
             await message.reply_text("⛔ <b>Bạn không có quyền thay đổi cấu hình nơi lưu trữ.</b>")
             return
 
-    if len(cmd_parts) >= 3 and not message.text.startswith("🎯"):
+    if len(cmd_parts) >= 3 and not is_btn_click:
         sub_cmd = cmd_parts[1].strip().lower()
         sub_val = cmd_parts[2].strip()
         if sub_cmd in ["movie", "phim"]:
@@ -149,7 +190,7 @@ async def cmd_dest(client: Client, message: Message):
             await message.reply_text(f"✅ Đã đặt Group Cloud ID: <code>{sub_val}</code>", reply_markup=build_reply_keyboard())
             return
 
-    if len(cmd_parts) >= 2 and not message.text.startswith("🎯"):
+    if len(cmd_parts) >= 2 and not is_btn_click:
         new_dest = cmd_parts[1].strip()
         db.set_upload_destination(new_dest)
         dest_label = "Saved Messages ('me')" if new_dest == "me" else f"ID: <code>{new_dest}</code>"
@@ -174,29 +215,17 @@ async def cmd_dest(client: Client, message: Message):
             f"──────────────────────\n"
         )
 
-    dest_label = "Saved Messages ('me')" if cur_dest == "me" else f"Kênh/Chat ID: <code>{cur_dest}</code>"
-    await message.reply_text(
-        f"🎯 <b>NƠI LƯU TRỮ HIỆN TẠI:</b>\n"
-        f"──────────────────────\n"
-        f"{topic_info}"
-        f"📍 <b>Chế độ mặc định chung:</b> {dest_label}\n"
-        f"──────────────────────\n"
-        f"💡 <b>Lệnh cấu hình:</b>\n"
-        f"• Lưu vào Saved Messages: <code>/dest me</code>\n"
-        f"• Đổi Topic Movie: <code>/dest movie &lt;topic_id&gt;</code>\n"
-        f"• Đổi Topic MP3: <code>/dest mp3 &lt;topic_id&gt;</code>\n"
-        f"• Đổi Group Cloud: <code>/dest group &lt;group_id&gt;</code>\n\n"
-        f"<i>(Lưu ý: Userbot của bạn phải là thành viên/admin của nhóm để có quyền gửi file)</i>",
-        reply_markup=build_reply_keyboard()
-    )
+    dest_text = generate_dest_text()
+    await message.reply_text(dest_text, reply_markup=build_reply_keyboard())
 
 
 @bot.on_message(ALLOWED_GROUP_FILTER & (filters.command(["mode", "switch_mode"]) | filters.regex(r"^🎬 Mode: Phim$") | filters.regex(r"^🎵 Mode: MP3$")))
 async def cmd_switch_mode(client: Client, message: Message):
     cur_mode = db.get_download_mode()
-    parts = message.text.strip().split() if message.text else []
+    parts = message.command if hasattr(message, "command") and message.command else (message.text.strip().split() if message.text else [])
+    is_btn_click = bool(message.text and message.text.startswith(("🎬", "🎵")))
 
-    if len(parts) >= 2 and not message.text.startswith(("🎬", "🎵")):
+    if len(parts) >= 2 and not is_btn_click:
         target = parts[1].lower()
         if target in ["movie", "phim", "video", "vid"]:
             db.set_download_mode("movie")
@@ -229,39 +258,42 @@ async def cmd_switch_mode(client: Client, message: Message):
         )
 
 
-@bot.on_message(ALLOWED_GROUP_FILTER & (filters.command(["cookie", "cookies"]) | filters.regex(r"^🍪 Cookies$")))
-async def cmd_cookies(client: Client, message: Message):
+
+def generate_cookies_text() -> str:
     cookies_path = os.path.join(config.BASE_DIR, "cookies.txt")
     if os.path.exists(cookies_path) and os.path.getsize(cookies_path) > 0:
         sz = os.path.getsize(cookies_path)
         mtime = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(os.path.getmtime(cookies_path)))
         with open(cookies_path, "r", encoding="utf-8", errors="ignore") as f:
             valid_lines = [l for l in f if l.strip() and not l.startswith("#")]
-        await message.reply_text(
+        return (
             f"🍪 <b>KHO COOKIE (COOKIE VAULT)</b>\n"
             f"──────────────────────\n"
             f"🟢 <b>Trạng thái:</b> Đã kích hoạt (<b>{len(valid_lines)} cookies</b>)\n"
             f"📦 <b>Dung lượng:</b> <code>{sz / 1024:.1f} KB</code>\n"
             f"🕒 <b>Cập nhật lần cuối:</b> <code>{mtime}</code>\n"
             f"──────────────────────\n"
-            f"💡 Gửi file <code>cookies.txt</code> hoặc dùng <code>/set_cookie &lt;nội_dung&gt;</code> để nạp lại cookie mới.",
-            reply_markup=build_reply_keyboard()
+            f"💡 Gửi file <code>cookies.txt</code> hoặc dùng <code>/set_cookie &lt;nội_dung&gt;</code> để nạp lại cookie mới."
         )
     else:
-        await message.reply_text(
+        return (
             f"🍪 <b>KHO COOKIE (COOKIE VAULT)</b>\n"
             f"──────────────────────\n"
             f"⚪ <b>Trạng thái:</b> Chưa có file cookie\n\n"
             f"💡 <b>Cách nạp cookie:</b>\n"
             f"1. Gửi trực tiếp file <code>cookies.txt</code> (định dạng Netscape) vào nhóm này.\n"
-            f"2. Hoặc gửi lệnh <code>/set_cookie &lt;nội dung cookie&gt;</code>.",
-            reply_markup=build_reply_keyboard()
+            f"2. Hoặc gửi lệnh <code>/set_cookie &lt;nội dung cookie&gt;</code>."
         )
+
+@bot.on_message(ALLOWED_GROUP_FILTER & (filters.command(["cookie", "cookies"]) | filters.regex(r"^🍪 Cookies$")))
+async def cmd_cookies(client: Client, message: Message):
+    text = generate_cookies_text()
+    await message.reply_text(text, reply_markup=build_reply_keyboard())
 
 
 @bot.on_message(ALLOWED_GROUP_FILTER & filters.command("set_cookie"))
 async def cmd_set_cookie(client: Client, message: Message):
-    raw_text = message.text[len("/set_cookie"):].strip()
+    raw_text = re.sub(r"^/set_cookie(?:@\w+)?\s*", "", message.text or "", flags=re.IGNORECASE).strip()
     if not raw_text:
         await message.reply_text("💡 Cú pháp: <code>/set_cookie &lt;dán chuỗi cookie hoặc Netscape text&gt;</code>")
         return
@@ -283,9 +315,9 @@ async def handle_document_file(client: Client, message: Message):
             await status.edit_text(f"❌ Nạp cookie thất bại: <code>{html.escape(str(e))}</code>")
 
 
-@bot.on_message(ALLOWED_GROUP_FILTER & filters.regex(r"^/(?:cancel|stop)_(\d+)$"))
+@bot.on_message(ALLOWED_GROUP_FILTER & filters.regex(r"^/(?:cancel|stop)_(\d+)(?:@\w+)?$"))
 async def cmd_cancel_by_id(client: Client, message: Message):
-    match = re.match(r"^/(?:cancel|stop)_(\d+)$", message.text.strip())
+    match = re.match(r"^/(?:cancel|stop)_(\d+)(?:@\w+)?$", message.text.strip())
     if not match:
         return
     job_id = int(match.group(1))
@@ -307,9 +339,8 @@ async def cmd_queue(client: Client, message: Message):
     await send_queue_status(message)
 
 
-@bot.on_message(ALLOWED_GROUP_FILTER & (filters.command("status") | filters.regex(r"^📊 Trạng thái$")))
-async def cmd_status(client: Client, message: Message):
-    chat_id = message.chat.id
+
+def generate_status_text(chat_id: int) -> str:
     stats = db.get_download_stats(chat_id)
     today_count = stats["today_count"]
     today_size_str = format_bytes(stats["today_bytes"])
@@ -338,7 +369,7 @@ async def cmd_status(client: Client, message: Message):
 
     disk_safety_badge = "🟢 An toàn" if free_gb >= MIN_FREE_DISK_GB else "🟡 Cảnh báo đĩa thấp"
 
-    status_text = (
+    return (
         "📊 <b>THỐNG KÊ TẢI & TÀI NGUYÊN VPS</b>\n"
         "──────────────────────\n"
         f"📅 <b>Hôm nay:</b> <code>{today_count} video</code> ({today_size_str})\n"
@@ -352,6 +383,10 @@ async def cmd_status(client: Client, message: Message):
         "──────────────────────\n"
         "🟢 <b>Dual-Engine tải song song ổn định 24/24</b>"
     )
+
+@bot.on_message(ALLOWED_GROUP_FILTER & (filters.command("status") | filters.regex(r"^📊 Trạng thái$")))
+async def cmd_status(client: Client, message: Message):
+    status_text = generate_status_text(message.chat.id)
     await message.reply_text(status_text, reply_markup=build_reply_keyboard())
 
 
@@ -399,7 +434,7 @@ async def cmd_clean(client: Client, message: Message):
 @bot.on_message(ALLOWED_GROUP_FILTER & filters.command(["log", "logs"]))
 async def cmd_logs(client: Client, message: Message):
     dump_logs_to_file()
-    args = message.text.strip().split() if message.text else []
+    args = message.command if hasattr(message, "command") and message.command else (message.text.strip().split() if message.text else [])
     
     if len(args) >= 2 and args[1].lower() in ["file", "doc", "full", "all"]:
         if os.path.exists(LOG_FILE) and os.path.getsize(LOG_FILE) > 0:
@@ -478,4 +513,140 @@ async def cmd_source(client: Client, message: Message):
         text = "\n".join(lines)
 
     await message.reply_text(text)
+
+# ------------------ INLINE MENU CALLBACK HANDLERS ------------------
+
+@bot.on_callback_query(filters.regex(r"^menu_help$"))
+async def cb_menu_help(client: Client, query: CallbackQuery):
+    await query.answer()
+    try:
+        await query.message.edit_text(HELP_TEXT, reply_markup=build_inline_menu_markup())
+    except Exception:
+        pass
+
+
+@bot.on_callback_query(filters.regex(r"^menu_status$"))
+async def cb_menu_status(client: Client, query: CallbackQuery):
+    await query.answer("📊 Đang cập nhật trạng thái...")
+    status_text = generate_status_text(query.message.chat.id)
+    try:
+        await query.message.edit_text(status_text, reply_markup=build_inline_menu_markup())
+    except Exception:
+        pass
+
+
+@bot.on_callback_query(filters.regex(r"^menu_dest$"))
+async def cb_menu_dest(client: Client, query: CallbackQuery):
+    await query.answer()
+    dest_text = generate_dest_text()
+    try:
+        await query.message.edit_text(dest_text, reply_markup=build_inline_menu_markup())
+    except Exception:
+        pass
+
+
+@bot.on_callback_query(filters.regex(r"^menu_cookies$"))
+async def cb_menu_cookies(client: Client, query: CallbackQuery):
+    await query.answer()
+    cookies_text = generate_cookies_text()
+    try:
+        await query.message.edit_text(cookies_text, reply_markup=build_inline_menu_markup())
+    except Exception:
+        pass
+
+
+@bot.on_callback_query(filters.regex(r"^menu_switch_mode$"))
+async def cb_menu_switch_mode(client: Client, query: CallbackQuery):
+    cur_mode = db.get_download_mode()
+    new_mode = "mp3" if cur_mode == "movie" else "movie"
+    db.set_download_mode(new_mode)
+    mode_str = "TẢI PHIM (Movie)" if new_mode == "movie" else "TẢI NHẠC (MP3)"
+    await query.answer(f"✅ Đã chuyển sang: {mode_str}", show_alert=True)
+    try:
+        await query.message.edit_reply_markup(reply_markup=build_inline_menu_markup())
+    except Exception:
+        pass
+
+
+@bot.on_callback_query(filters.regex(r"^menu_clean$"))
+async def cb_menu_clean(client: Client, query: CallbackQuery):
+    sender_id = query.from_user.id if query.from_user else None
+    if sender_id and not is_authorized_admin(sender_id):
+        await query.answer("⛔ Bạn không có quyền dọn dẹp hệ thống.", show_alert=True)
+        return
+
+    cleanup_zombie_playwright_browsers()
+    cleaned_count = 0
+    active_prefixes = [j.file_prefix for j in ALL_JOBS.values() if j.file_prefix]
+    target_dirs = [config.DOWNLOAD_DIR, config.FFMPEG_TEMP_DIR]
+    for d in target_dirs:
+        if not os.path.exists(d):
+            continue
+        for f in os.listdir(d):
+            if any(f.startswith(pfx) for pfx in active_prefixes):
+                continue
+            fp = os.path.join(d, f)
+            try:
+                if os.path.isfile(fp):
+                    os.remove(fp)
+                    cleaned_count += 1
+            except Exception:
+                pass
+
+    await query.answer(f"🧹 Đã dọn dẹp {cleaned_count} file tạm & zombie browser!", show_alert=True)
+    try:
+        await query.message.edit_reply_markup(reply_markup=build_inline_menu_markup())
+    except Exception:
+        pass
+
+
+@bot.on_message(ALLOWED_GROUP_FILTER & filters.command(["set_commands", "update_commands"]))
+async def cmd_update_commands(client: Client, message: Message):
+    sender_id = message.from_user.id if message.from_user else None
+    if sender_id and not is_authorized_admin(sender_id):
+        await message.reply_text("⛔ Bạn không có quyền thực hiện lệnh này.")
+        return
+
+    scope = "default"
+    if hasattr(message, "command") and len(message.command) >= 2:
+        arg = message.command[1].strip().lower()
+        if arg in ("private", "riengtu", "me", "pm", "dm"):
+            scope = "private"
+        elif arg in ("group", "nhom", "groups"):
+            scope = "group"
+
+    status = await message.reply_text(f"⏳ Đang đồng bộ danh sách lệnh lên Telegram (scope: <code>{scope}</code>)...")
+    ok = await register_bot_commands(client, scope_type=scope)
+    if ok:
+        scope_desc = (
+            "Chỉ hiển thị trong chat riêng tư (<b>tránh tự động chèn @bot trong nhóm</b>)"
+            if scope == "private"
+            else "Mọi nơi (Cả nhóm và chat riêng tư)"
+        )
+        await status.edit_text(
+            f"✅ <b>Đã đăng ký Bot Commands thành công!</b>\n"
+            f"📌 <b>Phạm vi (Scope):</b> {scope_desc}\n\n"
+            f"💡 <i>Gợi ý:</i>\n"
+            f"• Dùng <code>/set_commands private</code> nếu chỉ muốn hiện menu lệnh trong tin nhắn riêng để nhóm gõ không bị vướng @.\n"
+            f"• Dùng <code>/del_commands</code> nếu muốn xóa sạch danh sách lệnh nhanh khỏi Telegram."
+        )
+    else:
+        await status.edit_text("❌ Đăng ký Bot Commands thất bại. Vui lòng kiểm tra log.")
+
+
+@bot.on_message(ALLOWED_GROUP_FILTER & filters.command(["del_commands", "delete_commands", "clear_commands"]))
+async def cmd_delete_commands(client: Client, message: Message):
+    sender_id = message.from_user.id if message.from_user else None
+    if sender_id and not is_authorized_admin(sender_id):
+        await message.reply_text("⛔ Bạn không có quyền thực hiện lệnh này.")
+        return
+
+    status = await message.reply_text("⏳ Đang xóa danh sách Bot Commands khỏi Telegram...")
+    ok = await delete_bot_commands(client, scope_type="all")
+    if ok:
+        await status.edit_text("✅ <b>Đã xóa toàn bộ Bot Commands khỏi Telegram!</b>\nThanh menu gợi ý khi gõ <code>/</code> đã được dọn sạch.")
+    else:
+        await status.edit_text("❌ Xóa Bot Commands thất bại. Vui lòng kiểm tra log.")
+
+
 

@@ -1,6 +1,6 @@
 import re
 import asyncio
-from pyrogram import Client, filters
+from pyrogram import Client, filters, ContinuePropagation
 from pyrogram.types import Message
 
 from downloader import format_time, parse_time_to_seconds
@@ -29,8 +29,7 @@ def parse_multi_cut_parameters(text: str, num_streams: int = 1) -> tuple:
     Trả về: (idx, segments_list, global_quality, is_audio_only, error_msg)
     """
     clean_text = text.strip() if text else ""
-    if clean_text.startswith("/cut"):
-        clean_text = re.sub(r"^/cut(?:@\w+)?\s*", "", clean_text).strip()
+    clean_text = re.sub(r"^[/.!]cut(?:@\w+)?\s*", "", clean_text, flags=re.IGNORECASE).strip()
 
     if not clean_text:
         return None, [], None, False, "EMPTY"
@@ -204,30 +203,31 @@ async def cmd_cut(client: Client, message: Message):
             await asyncio.sleep(0.5)
 
 
-EXCLUDED_COMMANDS = [
-    "cut", "get", "anti", "sync_vid", "sync_video", "sync_channel", 
-    "forward_channel", "clone_channel", "sync_saved", "forward_saved", 
-    "sync_movie", "del", "delete", "purge", "dest", "source", 
-    "clean", "status", "queue", "cookies"
-]
+def _is_sniffed_task_reply(_, __, message: Message) -> bool:
+    """Chỉ kích hoạt handler này nếu tin nhắn reply trỏ đúng vào thẻ video sniffed card"""
+    if not message or not message.reply_to_message:
+        return False
+    return message.reply_to_message.id in SNIFFED_TASKS_BY_MSG
 
-@bot.on_message(ALLOWED_GROUP_FILTER & filters.reply & ~filters.command(EXCLUDED_COMMANDS))
+sniff_task_reply_filter = filters.create(_is_sniffed_task_reply)
+
+@bot.on_message(ALLOWED_GROUP_FILTER & sniff_task_reply_filter)
 async def handle_time_range_reply(client: Client, message: Message):
     if not message.reply_to_message or message.reply_to_message.id not in SNIFFED_TASKS_BY_MSG:
-        return
+        raise ContinuePropagation
 
     raw_text = (message.text or "").strip()
     if not raw_text:
-        return
+        raise ContinuePropagation
 
     task = SNIFFED_TASKS_BY_MSG[message.reply_to_message.id]
     streams = task.get("streams", [])
     if not streams:
-        return
+        raise ContinuePropagation
 
     idx, segments, quality, is_audio_only, err = parse_multi_cut_parameters(raw_text, len(streams))
     if err:
-        return
+        raise ContinuePropagation
 
     selected = streams[idx]
     total_segs = len(segments)

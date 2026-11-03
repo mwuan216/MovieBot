@@ -106,6 +106,105 @@ def build_reply_keyboard() -> ReplyKeyboardMarkup:
     ], resize_keyboard=True)
 
 
+def build_inline_menu_markup() -> InlineKeyboardMarkup:
+    """Menu Inline trực tiếp dưới tin nhắn - Bấm êm ái không gửi tin nhắn reply vào chat"""
+    mode = db.get_download_mode()
+    mode_btn_text = "🎬 Mode: Phim" if mode == "movie" else "🎵 Mode: MP3"
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton(mode_btn_text, callback_data="menu_switch_mode"),
+            InlineKeyboardButton("📊 Trạng thái", callback_data="menu_status")
+        ],
+        [
+            InlineKeyboardButton("📋 Hàng đợi", callback_data="cmd_queue"),
+            InlineKeyboardButton("🛑 Hủy tất cả", callback_data="cancel_all")
+        ],
+        [
+            InlineKeyboardButton("🎯 Nơi lưu", callback_data="menu_dest"),
+            InlineKeyboardButton("🧹 Dọn rác", callback_data="menu_clean")
+        ],
+        [
+            InlineKeyboardButton("🍪 Cookies", callback_data="menu_cookies"),
+            InlineKeyboardButton("❓ Trợ giúp", callback_data="menu_help")
+        ]
+    ])
+
+
+async def register_bot_commands(client: Client, scope_type: str = "default") -> bool:
+    """Đăng ký danh sách lệnh Bot Command lên Telegram để người dùng gõ / có gợi ý menu nhanh.
+    scope_type:
+      - 'default': tất cả các chat (nhóm + riêng tư)
+      - 'private': chỉ riêng tư (không gắn @bot_username trong nhóm)
+      - 'group': chỉ nhóm
+    """
+    from pyrogram.types import (
+        BotCommand,
+        BotCommandScopeDefault,
+        BotCommandScopeAllPrivateChats,
+        BotCommandScopeAllGroupChats
+    )
+    commands = [
+        BotCommand("menu", "🎬 Mở menu điều khiển & trợ giúp"),
+        BotCommand("mode", "🔄 Đổi chế độ: Tải Phim hoặc Tải MP3"),
+        BotCommand("queue", "📋 Xem tiến trình tải & hàng đợi"),
+        BotCommand("cut", "✂️ Cắt đoạn video/audio (vd: /cut 10:00 25:00)"),
+        BotCommand("del", "🗑 Xóa tin nhắn (vd: /del vid <10p, /del text all)"),
+        BotCommand("status", "📊 Thống kê VPS, ổ cứng & lượt tải"),
+        BotCommand("dest", "🎯 Xem & cài đặt nơi lưu media"),
+        BotCommand("cookies", "🍪 Quản lý kho Cookie Vault"),
+        BotCommand("clean", "🧹 Dọn file tạm & zombie process"),
+        BotCommand("cancel_all", "🛑 Hủy toàn bộ hàng đợi tải"),
+        BotCommand("sync_vid", "🔄 Forward/Đồng bộ video từ kênh/nhóm"),
+        BotCommand("source", "⚙️ Quản lý nguồn Referer chống 403"),
+        BotCommand("log", "📜 Xem log hệ thống bot gần nhất"),
+        BotCommand("id", "🆔 Lấy Chat ID, Topic ID, User ID"),
+        BotCommand("help", "❓ Hướng dẫn sử dụng chi tiết"),
+    ]
+    try:
+        if scope_type == "private":
+            await client.set_bot_commands(commands, scope=BotCommandScopeAllPrivateChats())
+            try:
+                await client.delete_bot_commands(scope=BotCommandScopeAllGroupChats())
+            except Exception:
+                pass
+        elif scope_type == "group":
+            await client.set_bot_commands(commands, scope=BotCommandScopeAllGroupChats())
+        else:
+            await client.set_bot_commands(commands, scope=BotCommandScopeDefault())
+        logger.info(f"✅ Đã đăng ký thành công Bot Commands với Telegram (scope={scope_type}).")
+        return True
+    except Exception as e:
+        logger.error(f"❌ Lỗi khi đăng ký Bot Commands với Telegram: {e}")
+        return False
+
+
+async def delete_bot_commands(client: Client, scope_type: str = "all") -> bool:
+    """Xóa danh sách Bot Commands khỏi Telegram."""
+    from pyrogram.types import (
+        BotCommandScopeDefault,
+        BotCommandScopeAllPrivateChats,
+        BotCommandScopeAllGroupChats
+    )
+    try:
+        if scope_type in ("all", "default"):
+            await client.delete_bot_commands(scope=BotCommandScopeDefault())
+        if scope_type in ("all", "group"):
+            try:
+                await client.delete_bot_commands(scope=BotCommandScopeAllGroupChats())
+            except Exception:
+                pass
+        if scope_type in ("all", "private"):
+            try:
+                await client.delete_bot_commands(scope=BotCommandScopeAllPrivateChats())
+            except Exception:
+                pass
+        logger.info(f"✅ Đã xóa Bot Commands khỏi Telegram (scope={scope_type}).")
+        return True
+    except Exception as e:
+        logger.error(f"❌ Lỗi khi xóa Bot Commands khỏi Telegram: {e}")
+        return False
+
+
 async def build_id_info(client: Client, message: Message) -> str:
     """Tạo báo cáo chi tiết ID cho mọi loại chat/kênh/user/forward/reply"""
     try:
@@ -114,7 +213,7 @@ async def build_id_info(client: Client, message: Message) -> str:
 
         # 1. Nếu có tham số (vd: /id @username hoặc /id https://t.me/username)
         raw_text = getattr(message, "text", "") or getattr(message, "caption", "") or ""
-        cmd_parts = raw_text.strip().split() if raw_text else []
+        cmd_parts = message.command if hasattr(message, "command") and message.command else (raw_text.strip().split() if raw_text else [])
         if len(cmd_parts) >= 2:
             query = cmd_parts[1].strip()
             if "t.me/" in query:

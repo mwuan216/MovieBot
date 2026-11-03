@@ -181,7 +181,7 @@ async def cmd_direct_url(client: Client, message: Message):
         await process_url(client, message, urls[0])
 
 
-@bot.on_message(ALLOWED_GROUP_FILTER & filters.regex(r"^/(?:dl|get)_(\d+)(?:_(\w+))?"))
+@bot.on_message(ALLOWED_GROUP_FILTER & filters.regex(r"^/(?:dl|get)_(\d+)(?:_([a-zA-Z0-9]+))?(?:@\w+)?(?:\s|$)"))
 async def cmd_one_tap_download(client: Client, message: Message):
     chat_id = message.chat.id
     task = None
@@ -194,7 +194,7 @@ async def cmd_one_tap_download(client: Client, message: Message):
         await message.reply_text("⚠️ Chưa có phiên quét nào. Hãy gửi link video trước.")
         return
 
-    match = re.match(r"^/(?:dl|get)_(\d+)(?:_(\w+))?", message.text)
+    match = re.match(r"^/(?:dl|get)_(\d+)(?:_([a-zA-Z0-9]+))?(?:@\w+)?", message.text)
     if not match:
         return
 

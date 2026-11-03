@@ -35,7 +35,7 @@ setup_logging()
 
 # 2. Initialize Core (Pyrogram clients, locks, collections)
 from modules.core import bot, user
-from modules.helpers import build_reply_keyboard
+from modules.helpers import build_reply_keyboard, register_bot_commands
 from modules.jobs import queue_worker_loop
 from modules.antigravity import sync_gemini_creds, ensure_keyring_credential
 
@@ -108,6 +108,7 @@ async def main():
 
     await bot.start()
     await user.start()
+    await register_bot_commands(bot)
     asyncio.create_task(queue_worker_loop())
     print("Dual-Engine Movie Vault is fully running (Max 2 Parallel Downloads + Sequential Upload)!")
     await send_startup_notification()
