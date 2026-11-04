@@ -1,6 +1,8 @@
+import os
 import re
 import html
 import time
+import shutil
 import asyncio
 from pyrogram import Client, filters, raw, errors
 from pyrogram.enums import ChatType
@@ -8,7 +10,15 @@ from pyrogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton, 
 
 import config
 import db
-from downloader import format_time, parse_time_to_seconds
+from downloader import (
+    format_time,
+    format_bytes,
+    parse_time_to_seconds,
+    make_progress_bar,
+    get_video_metadata,
+    generate_thumbnail,
+    clean_and_tag_title
+)
 from modules.core import bot, user, CONTROL_CHATS
 from modules.helpers import build_reply_keyboard, auto_delete_message, is_authorized_admin
 
@@ -292,18 +302,24 @@ def parse_tg_chat_identifier(raw: str):
 
 def extract_sync_params(message: Message):
     """
-    Phân tích tham số cho lệnh /sync_vid /sync_channel kèm Bộ lọc (Filter):
-    Trả về: (source_target, limit, sync_filter, is_cancel, show_help)
+    Phân tích tham số cho lệnh /sync_vid /reup /sync_channel kèm Bộ lọc (Filter) & Chế độ (copy / reup):
+    Trả về: (source_target, limit, sync_filter, is_cancel, show_help, sync_mode)
     """
     text = (message.text or "").strip()
     parts = text.split()
     
     if len(parts) >= 2 and parts[1].lower() in ["cancel", "stop", "huy", "dung"]:
-        return None, None, None, True, False
+        return None, None, None, True, False, "copy"
 
     source_target = None
     limit = None
     sync_filter = SyncFilter()
+    sync_mode = "copy"
+
+    # Nhận diện chế độ qua tên lệnh gọi
+    cmd_token = parts[0].lstrip("/.!").split("@")[0].lower() if parts else ""
+    if cmd_token in ["reup", "sync_reup"]:
+        sync_mode = "reup"
 
     reply_msg = message.reply_to_message
     if reply_msg:
@@ -316,6 +332,13 @@ def extract_sync_params(message: Message):
     for token in tokens:
         token_str = token.strip()
         if not token_str:
+            continue
+
+        if token_str.lower() in ["reup", "mode:reup", "upload"]:
+            sync_mode = "reup"
+            continue
+        elif token_str.lower() in ["copy", "mode:copy", "forward"]:
+            sync_mode = "copy"
             continue
 
         if token_str.lower().startswith("limit:"):
@@ -365,36 +388,37 @@ def extract_sync_params(message: Message):
         if message.chat.type in [ChatType.GROUP, ChatType.SUPERGROUP, ChatType.CHANNEL]:
             source_target = message.chat.id
         else:
-            return None, None, None, False, True
+            return None, None, None, False, True, sync_mode
 
-    return source_target, limit, sync_filter, False, False
+    return source_target, limit, sync_filter, False, False, sync_mode
 
 
 SYNC_VID_HELP_TEXT = (
-    "📖 <b>HƯỚNG DẪN FORWARD & LỌC PHIM VỀ TOPIC MOVIE:</b>\n"
+    "📖 <b>HƯỚNG DẪN ĐỒNG BỘ & SỞ HỮU PHIM VỀ TOPIC MOVIE:</b>\n"
     "──────────────────────\n"
-    "Tính năng quét, lọc và chuyển tiếp phim từ <b>Kênh (Channel)</b> hoặc <b>Group</b> về Topic Movie — hỗ trợ đắc lực cho các kênh <b>bị khóa chat / cấm gửi tin nhắn</b>!\n\n"
-    "👉 <b>Cách 1: Forward 1 tin nhắn rồi Reply (Tiện nhất cho kênh cấm chat)</b>\n"
-    "1. Vào kênh/group phim đó, chọn 1 bài đăng bất kỳ ➔ <b>Forward</b> vào đây.\n"
-    "2. <b>Reply (Trả lời)</b> tin nhắn vừa forward bằng lệnh kèm bộ lọc:\n"
-    "   • <code>/sync_vid &gt;15p</code> <i>(Chỉ lấy phim dài trên 15 phút)</i>\n"
-    "   • <code>/sync_vid #hanhdong</code> <i>(Chỉ lấy phim có tag #hanhdong)</i>\n"
-    "   • <code>/sync_vid &gt;15p #netflix 30</code> <i>(Phim trên 15p, tag netflix, tối đa 30 phim)</i>\n"
-    "   • <code>/sync_vid</code> <i>(Không lọc, quét toàn bộ phim)</i>\n\n"
-    "👉 <b>Cách 2: Gõ trực tiếp Link hoặc Username kèm Bộ lọc</b>\n"
-    "• <code>/sync_vid @ten_kenh &gt;15p</code>\n"
-    "• <code>/sync_vid @ten_kenh #thuyetminh 50</code>\n"
-    "• <code>/sync_vid @ten_kenh &gt;20m #kinhdi</code>\n"
-    "• <code>/sync_vid https://t.me/c/1234567890/100 &gt;15p</code>\n"
-    "• <code>/sync_vid -1001234567890 15p-60p</code> <i>(Phim từ 15 đến 60 phút)</i>\n\n"
-    "🎯 <b>Các loại bộ lọc hỗ trợ:</b>\n"
-    "• ⏱ <b>Thời lượng:</b> <code>&gt;15p</code>, <code>&gt;15m</code>, <code>&gt;1h</code>, <code>&lt;60p</code>, <code>15p-45p</code>, <code>min:20m</code>\n"
-    "• 🏷 <b>Tag / Từ khóa:</b> <code>#hanhdong</code>, <code>#vietsub</code>, <code>tag:netflix</code>, <code>kw:marvel</code>\n"
+    "Hỗ trợ sao chép sạch chính chủ (bỏ nhãn Forward) hoặc Re-Upload độc quyền từ Kênh/Group về Topic Movie!\n\n"
+    "⚡ <b>Chế độ 1: COPY SIÊU TỐC (Mặc định - Khuyên dùng)</b>\n"
+    "• Xóa sạch nhãn 'Đã chuyển tiếp từ', hiển thị 100% do bạn gửi.\n"
+    "• Cực nhanh: 1.000 video chỉ mất ~2 phút, 0 MB ổ cứng VPS!\n"
+    "• Cú pháp: <code>/sync_vid @ten_kenh &gt;15p</code>\n\n"
+    "💾 <b>Chế độ 2: RE-UPLOAD ĐỘC QUYỀN (Tải về VPS ➔ Upload mới)</b>\n"
+    "• Tải file về và đăng lại mới hoàn toàn, vượt qua các kênh Chống Copy.\n"
+    "• Cú pháp: <code>/reup @ten_kenh 10</code> hoặc <code>/sync_vid @ten_kenh reup &gt;30p 10</code>\n\n"
+    "👉 <b>Cách dùng nhanh:</b>\n"
+    "1. <b>Reply (Trả lời)</b> 1 tin nhắn đã forward từ kênh đích:\n"
+    "   • <code>/sync_vid &gt;15p</code> <i>(Copy sạch phim dài trên 15 phút)</i>\n"
+    "   • <code>/sync_vid #hanhdong 20</code> <i>(Lấy 20 phim tag #hanhdong)</i>\n"
+    "   • <code>/reup 10</code> <i>(Tải và reup mới hoàn toàn 10 phim)</i>\n"
+    "2. <b>Gõ trực tiếp Link hoặc Username kèm Bộ lọc:</b>\n"
+    "   • <code>/sync_vid @ten_kenh &gt;15p #vietsub 30</code>\n"
+    "   • <code>/reup @ten_kenh &gt;20m 10</code>\n"
+    "   • <code>/sync_vid https://t.me/c/1234567890/100</code>\n\n"
+    "🎯 <b>Các loại bộ lọc:</b>\n"
+    "• ⏱ <b>Thời lượng:</b> <code>&gt;15p</code>, <code>&gt;1h</code>, <code>&lt;60p</code>, <code>15p-45p</code>\n"
+    "• 🏷 <b>Tag/Keyword:</b> <code>#hanhdong</code>, <code>tag:netflix</code>, <code>kw:marvel</code>\n"
     "• 📦 <b>Dung lượng:</b> <code>&gt;100mb</code>, <code>&lt;2gb</code>, <code>size:&gt;500m</code>\n"
-    "• 🔢 <b>Giới hạn số lượng:</b> Thêm số vào câu lệnh, vd: <code>30</code> hoặc <code>limit:30</code>\n"
-    "🛑 <i>Để dừng tiến trình đang chạy: <code>/sync_vid cancel</code></i>\n"
-    "──────────────────────\n"
-    "⚠️ <b>Lưu ý:</b> Tài khoản Userbot (My Movie Vault) cần đã tham gia (Join) kênh/nhóm đó thì mới có quyền đọc và chuyển tiếp video."
+    "• 🔢 <b>Giới hạn số lượng:</b> <code>30</code> hoặc <code>limit:30</code>\n"
+    "🛑 <i>Dừng tiến trình bất kỳ lúc nào: <code>/sync_vid cancel</code></i>\n"
 )
 
 
@@ -402,7 +426,7 @@ async def execute_sync_video_process(responder_client: Client, message: Message,
     """Xử lý đồng bộ / forward video từ bất kỳ cuộc trò chuyện nguồn nào về Topic Movie"""
     global SYNC_TASK_STATE
 
-    source_target, limit, sync_filter, is_cancel, show_help = extract_sync_params(message)
+    source_target, limit, sync_filter, is_cancel, show_help, sync_mode = extract_sync_params(message)
     if not source_target and fallback_chat_id and not show_help:
         source_target = fallback_chat_id
 
@@ -455,18 +479,25 @@ async def execute_sync_video_process(responder_client: Client, message: Message,
         )
         return
 
+    # Nếu kênh có protected_content mà người dùng dùng chế độ copy -> cảnh báo
+    if has_protected and sync_mode == "copy":
+        mode_notice = "\n⚠️ <i>Kênh này bật Chống sao chép. Nếu Telegram chặn, hãy dùng lệnh <code>/reup</code>!</i>"
+    else:
+        mode_notice = ""
+
     limit_desc = f" (Tối đa: <b>{limit} phim</b>)" if limit else " (Toàn bộ kho phim)"
     filter_summary = sync_filter.get_summary() if sync_filter else "Không lọc"
     filter_block = f"\n🔍 <b>Bộ lọc:</b> {filter_summary}" if not sync_filter.is_empty() else ""
-    warn_protected = "\n⚠️ <i>Cảnh báo: Kênh này bật Chống sao chép nội dung, có thể bị Telegram từ chối forward!</i>" if has_protected else ""
+    mode_label = "⚡ <b>Copy Siêu Tốc</b> (Chính chủ, không nhãn Forward)" if sync_mode == "copy" else "💾 <b>Re-Upload Độc Quyền</b> (Tải về VPS ➔ Upload mới 100%)"
 
     status_msg = await check_msg.edit_text(
         f"🔄 <b>BẮT ĐẦU ĐỒNG BỘ VIDEO ➔ TOPIC MOVIE</b>\n"
         f"──────────────────────\n"
         f"📍 <b>Nguồn:</b> <b>{html.escape(source_title)}</b> {source_username} (<code>{actual_source_id}</code>)\n"
+        f"⚙️ <b>Cơ chế:</b> {mode_label}\n"
         f"🎯 <b>Chế độ:</b> Quét video/phim{limit_desc}{filter_block}\n"
         f"👥 <b>Nhóm đích:</b> <code>{target_group_id}</code>\n"
-        f"🎬 <b>Topic Movie:</b> <code>{target_topic_id}</code>{warn_protected}\n"
+        f"🎬 <b>Topic Movie:</b> <code>{target_topic_id}</code>{mode_notice}\n"
         f"⏳ Đang bắt đầu quét lịch sử tin nhắn...",
         reply_markup=InlineKeyboardMarkup([[
             InlineKeyboardButton("🛑 Dừng đồng bộ", callback_data="cancel_sync_saved")
@@ -524,7 +555,7 @@ async def execute_sync_video_process(responder_client: Client, message: Message,
 
             await status_msg.edit_text(
                 f"🚀 <b>Bắt đầu chuyển {total_videos} video sang Topic Movie...</b>\n"
-                f"⏳ Chờ Userbot thực hiện chuyển tiếp...",
+                f"⏳ Chờ Userbot xử lý theo cơ chế {mode_label}...",
                 reply_markup=InlineKeyboardMarkup([[
                     InlineKeyboardButton("🛑 Dừng đồng bộ", callback_data="cancel_sync_saved")
                 ]])
@@ -538,27 +569,14 @@ async def execute_sync_video_process(responder_client: Client, message: Message,
 
             from_peer = await user.resolve_peer(actual_source_id)
 
-            chunk_size = 10
-            is_restricted_err = False
-            for i in range(0, total_videos, chunk_size):
-                if SYNC_TASK_STATE["cancel"]:
-                    break
+            if sync_mode == "copy":
+                chunk_size = 10
+                is_restricted_err = False
+                for i in range(0, total_videos, chunk_size):
+                    if SYNC_TASK_STATE["cancel"]:
+                        break
 
-                chunk = video_msg_ids[i:i + chunk_size]
-                try:
-                    await user.invoke(
-                        raw.functions.messages.ForwardMessages(
-                            to_peer=to_peer,
-                            from_peer=from_peer,
-                            id=chunk,
-                            random_id=[user.rnd_id() for _ in chunk],
-                            top_msg_id=target_topic_id,
-                            drop_author=False
-                        )
-                    )
-                    forwarded_count += len(chunk)
-                except errors.FloodWait as fw:
-                    await asyncio.sleep(fw.value + 1)
+                    chunk = video_msg_ids[i:i + chunk_size]
                     try:
                         await user.invoke(
                             raw.functions.messages.ForwardMessages(
@@ -567,62 +585,187 @@ async def execute_sync_video_process(responder_client: Client, message: Message,
                                 id=chunk,
                                 random_id=[user.rnd_id() for _ in chunk],
                                 top_msg_id=target_topic_id,
-                                drop_author=False
+                                drop_author=True
                             )
                         )
                         forwarded_count += len(chunk)
+                    except errors.FloodWait as fw:
+                        await asyncio.sleep(fw.value + 1)
+                        try:
+                            await user.invoke(
+                                raw.functions.messages.ForwardMessages(
+                                    to_peer=to_peer,
+                                    from_peer=from_peer,
+                                    id=chunk,
+                                    random_id=[user.rnd_id() for _ in chunk],
+                                    top_msg_id=target_topic_id,
+                                    drop_author=True
+                                )
+                            )
+                            forwarded_count += len(chunk)
+                        except Exception as err:
+                            error_count += len(chunk)
+                            print(f"[Sync Forward Error retry] {err}", flush=True)
+                    except errors.ChatForwardsRestricted:
+                        is_restricted_err = True
+                        break
                     except Exception as err:
                         error_count += len(chunk)
-                        print(f"[Sync Forward Error retry] {err}", flush=True)
-                except errors.ChatForwardsRestricted:
-                    is_restricted_err = True
-                    break
-                except Exception as err:
-                    error_count += len(chunk)
-                    print(f"[Sync Forward Error] {err}", flush=True)
+                        print(f"[Sync Forward Error] {err}", flush=True)
 
-                now = time.time()
-                if now - last_update > 3.0 or forwarded_count == total_videos:
-                    last_update = now
-                    pct = int(forwarded_count / total_videos * 100)
+                    now = time.time()
+                    if now - last_update > 3.0 or forwarded_count == total_videos:
+                        last_update = now
+                        pct = int(forwarded_count / total_videos * 100)
+                        try:
+                            await status_msg.edit_text(
+                                f"⚡ <b>Đang Copy Siêu Tốc sang Topic Movie:</b>\n"
+                                f"──────────────────────\n"
+                                f"📍 <b>Nguồn:</b> <b>{html.escape(source_title)}</b>\n"
+                                f"🎬 <b>Tiến độ:</b> <code>{forwarded_count}/{total_videos}</code> (<b>{pct}%</b>)\n"
+                                f"⚠️ <b>Lỗi:</b> <code>{error_count}</code>\n"
+                                f"⏱ <b>Thời gian:</b> <code>{int(now - start_time)}s</code>\n"
+                                f"<i>(Tin nhắn gửi dạng chính chủ, xóa sạch nhãn Forward)</i>",
+                                reply_markup=InlineKeyboardMarkup([[
+                                    InlineKeyboardButton("🛑 Dừng đồng bộ", callback_data="cancel_sync_saved")
+                                ]])
+                            )
+                        except Exception:
+                            pass
+
+                    await asyncio.sleep(1.5)
+
+                if is_restricted_err:
+                    await status_msg.edit_text(
+                        f"❌ <b>BỊ CHẶN BỞI TELEGRAM (RESTRICTED CONTENT)</b>\n"
+                        f"──────────────────────\n"
+                        f"📍 <b>Nguồn:</b> <b>{html.escape(source_title)}</b>\n"
+                        f"⚠️ Kênh này bật bảo vệ chống sao chép (Chống copy & forward tin nhắn).\n"
+                        f"🎬 Đã chuyển được: <code>{forwarded_count}/{total_videos}</code> video trước khi bị chặn.\n\n"
+                        f"💡 <b>Giải pháp:</b> Hãy dùng lệnh <b>Re-Upload Độc Quyền</b> để Userbot tự động tải về và upload file mới hoàn toàn:\n"
+                        f"👉 Cú pháp: <code>/reup {source_target} 10</code>"
+                    )
+                    return
+            else:
+                # sync_mode == "reup" (Tải về VPS -> Upload mới hoàn toàn)
+                os.makedirs(config.DOWNLOAD_DIR, exist_ok=True)
+                for idx, vid_id in enumerate(video_msg_ids, start=1):
+                    if SYNC_TASK_STATE["cancel"]:
+                        break
+
+                    temp_file = None
+                    thumb_file = None
                     try:
-                        await status_msg.edit_text(
-                            f"🔄 <b>Đang đồng bộ video sang Topic Movie:</b>\n"
-                            f"──────────────────────\n"
-                            f"📍 <b>Nguồn:</b> <b>{html.escape(source_title)}</b>\n"
-                            f"🎬 <b>Tiến độ:</b> <code>{forwarded_count}/{total_videos}</code> (<b>{pct}%</b>)\n"
-                            f"⚠️ <b>Lỗi:</b> <code>{error_count}</code>\n"
-                            f"⏱ <b>Thời gian:</b> <code>{int(now - start_time)}s</code>",
-                            reply_markup=InlineKeyboardMarkup([[
-                                InlineKeyboardButton("🛑 Dừng đồng bộ", callback_data="cancel_sync_saved")
-                            ]])
-                        )
-                    except Exception:
-                        pass
+                        src_msg = await user.get_messages(actual_source_id, vid_id)
+                        if not src_msg or not is_video_message(src_msg):
+                            continue
 
-                await asyncio.sleep(1.5)
+                        caption = src_msg.caption or (src_msg.video and getattr(src_msg.video, "file_name", None)) or ""
+                        file_size = get_message_file_size(src_msg)
+                        duration_hint = get_message_duration(src_msg)
+                        size_str = f" ({format_bytes(file_size)})" if file_size > 0 else ""
+
+                        now = time.time()
+                        try:
+                            await status_msg.edit_text(
+                                f"💾 <b>Đang Re-Upload video [{idx}/{total_videos}]:</b>\n"
+                                f"──────────────────────\n"
+                                f"📍 <b>Nguồn:</b> <b>{html.escape(source_title)}</b>\n"
+                                f"📥 <i>Đang tải file từ Telegram về VPS{size_str}...</i>\n"
+                                f"🎬 <b>Thành công:</b> <code>{forwarded_count}/{total_videos}</code> | ⚠️ <b>Lỗi:</b> <code>{error_count}</code>\n"
+                                f"⏱ <b>Thời gian:</b> <code>{int(now - start_time)}s</code>",
+                                reply_markup=InlineKeyboardMarkup([[
+                                    InlineKeyboardButton("🛑 Dừng đồng bộ", callback_data="cancel_sync_saved")
+                                ]])
+                            )
+                        except Exception:
+                            pass
+
+                        safe_prefix = f"reup_{vid_id}_{int(time.time())}"
+                        target_temp = os.path.join(config.DOWNLOAD_DIR, f"{safe_prefix}.mp4")
+                        temp_file = await user.download_media(src_msg, file_name=target_temp)
+                        if not temp_file or not os.path.exists(temp_file):
+                            error_count += 1
+                            continue
+
+                        if SYNC_TASK_STATE["cancel"]:
+                            break
+
+                        vid_dur, width, height = get_video_metadata(temp_file)
+                        if not vid_dur or vid_dur <= 0:
+                            vid_dur = duration_hint
+
+                        thumb_candidate = os.path.join(config.DOWNLOAD_DIR, f"{safe_prefix}_thumb.jpg")
+                        thumb_file = generate_thumbnail(temp_file, thumb_candidate, vid_dur)
+
+                        try:
+                            await status_msg.edit_text(
+                                f"💾 <b>Đang Re-Upload video [{idx}/{total_videos}]:</b>\n"
+                                f"──────────────────────\n"
+                                f"📍 <b>Nguồn:</b> <b>{html.escape(source_title)}</b>\n"
+                                f"📤 <i>Đang tải lên Topic Movie{size_str}...</i>\n"
+                                f"🎬 <b>Thành công:</b> <code>{forwarded_count}/{total_videos}</code> | ⚠️ <b>Lỗi:</b> <code>{error_count}</code>\n"
+                                f"⏱ <b>Thời gian:</b> <code>{int(time.time() - start_time)}s</code>",
+                                reply_markup=InlineKeyboardMarkup([[
+                                    InlineKeyboardButton("🛑 Dừng đồng bộ", callback_data="cancel_sync_saved")
+                                ]])
+                            )
+                        except Exception:
+                            pass
+
+                        upload_kwargs = {
+                            "chat_id": target_group_id,
+                            "video": temp_file,
+                            "caption": caption[:1024] if caption else None,
+                            "duration": int(vid_dur) if vid_dur else None,
+                            "width": width if width else None,
+                            "height": height if height else None,
+                            "thumb": thumb_file if (thumb_file and os.path.exists(thumb_file)) else None,
+                            "supports_streaming": True,
+                            "reply_to_message_id": target_topic_id
+                        }
+                        try:
+                            await user.send_video(**upload_kwargs)
+                            forwarded_count += 1
+                        except Exception as upload_err:
+                            if "reply_to_message_id" in upload_kwargs:
+                                upload_kwargs.pop("reply_to_message_id", None)
+                                await user.send_video(**upload_kwargs)
+                                forwarded_count += 1
+                            else:
+                                raise upload_err
+
+                    except Exception as ex:
+                        error_count += 1
+                        print(f"[Reup Error msg {vid_id}] {ex}", flush=True)
+                    finally:
+                        if temp_file and os.path.exists(temp_file):
+                            try:
+                                os.remove(temp_file)
+                            except Exception:
+                                pass
+                        if thumb_file and os.path.exists(thumb_file):
+                            try:
+                                os.remove(thumb_file)
+                            except Exception:
+                                pass
+
+                    await asyncio.sleep(2.0)
 
             elapsed = int(time.time() - start_time)
             cancel_note = " <i>(Đã dừng sớm theo yêu cầu)</i>" if SYNC_TASK_STATE["cancel"] else ""
-            if is_restricted_err:
-                await status_msg.edit_text(
-                    f"❌ <b>BỊ CHẶN BỞI TELEGRAM (RESTRICTED CONTENT)</b>\n"
-                    f"──────────────────────\n"
-                    f"📍 <b>Nguồn:</b> <b>{html.escape(source_title)}</b>\n"
-                    f"⚠️ Kênh này đã bật chế độ bảo vệ bản quyền/nội dung (Chống copy & forward tin nhắn).\n"
-                    f"🎬 Đã chuyển được: <code>{forwarded_count}/{total_videos}</code> video trước khi bị chặn."
-                )
-            else:
-                filter_note = f"\n🔍 <b>Bộ lọc:</b> {filter_summary}" if not sync_filter.is_empty() else ""
-                await status_msg.edit_text(
-                    f"✅ <b>HOÀN TẤT ĐỒNG BỘ VIDEO!</b>{cancel_note}\n"
-                    f"──────────────────────\n"
-                    f"📍 <b>Nguồn quét:</b> <b>{html.escape(source_title)}</b>\n"
-                    f"🎬 <b>Tổng video đã chuyển:</b> <code>{forwarded_count}/{total_videos}</code>{filter_note}\n"
-                    f"⚠️ <b>Thất bại:</b> <code>{error_count}</code>\n"
-                    f"⏱ <b>Tổng thời gian:</b> <code>{elapsed}s</code>\n"
-                    f"📂 <b>Đích đến:</b> Supergroup <code>{target_group_id}</code> (Topic #{target_topic_id})"
-                )
+            mode_lbl = "Copy Siêu Tốc (Chính chủ)" if sync_mode == "copy" else "Re-Upload Độc Quyền"
+            filter_note = f"\n🔍 <b>Bộ lọc:</b> {filter_summary}" if not sync_filter.is_empty() else ""
+            await status_msg.edit_text(
+                f"✅ <b>HOÀN TẤT ĐỒNG BỘ VIDEO!</b>{cancel_note}\n"
+                f"──────────────────────\n"
+                f"📍 <b>Nguồn quét:</b> <b>{html.escape(source_title)}</b>\n"
+                f"⚡ <b>Cơ chế:</b> <b>{mode_lbl}</b>\n"
+                f"🎬 <b>Tổng video thành công:</b> <code>{forwarded_count}/{total_videos}</code>{filter_note}\n"
+                f"⚠️ <b>Thất bại:</b> <code>{error_count}</code>\n"
+                f"⏱ <b>Tổng thời gian:</b> <code>{elapsed}s</code>\n"
+                f"📂 <b>Đích đến:</b> Supergroup <code>{target_group_id}</code> (Topic #{target_topic_id})"
+            )
         except Exception as e:
             await status_msg.edit_text(f"❌ <b>Lỗi khi đồng bộ:</b> {html.escape(str(e))}")
         finally:
@@ -635,7 +778,8 @@ async def execute_sync_video_process(responder_client: Client, message: Message,
 
 SYNC_COMMAND_NAMES = [
     "sync_vid", "sync_video", "sync_channel", "forward_channel", 
-    "clone_channel", "sync_saved", "forward_saved", "sync_movie"
+    "clone_channel", "sync_saved", "forward_saved", "sync_movie",
+    "sync_reup", "reup"
 ]
 
 
