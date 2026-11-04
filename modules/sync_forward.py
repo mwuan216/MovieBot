@@ -61,6 +61,19 @@ def get_message_file_size(msg: Message) -> int:
     return 0
 
 
+def get_message_topic_id(msg: Message) -> int | None:
+    """Lấy Topic ID (thread ID) của tin nhắn trong Supergroup forum"""
+    if not msg:
+        return None
+    top_id = getattr(msg, "reply_to_top_message_id", None)
+    if top_id:
+        return top_id
+    reply_id = getattr(msg, "reply_to_message_id", None)
+    if reply_id:
+        return reply_id
+    return None
+
+
 def message_matches_tags(msg: Message, tags: list[str]) -> bool:
     """Kiểm tra tin nhắn có chứa các tag / keyword yêu cầu không"""
     if not tags:
@@ -939,7 +952,7 @@ def check_message_matches(msg: Message, msg_type: str, dur_op: str, dur_sec: flo
 
     # 1. Topic check: Nếu lệnh chạy trong 1 topic thì chỉ match tin nhắn của topic đó
     if topic_id is not None:
-        msg_topic = getattr(msg, "message_thread_id", None)
+        msg_topic = get_message_topic_id(msg)
         if msg_topic != topic_id:
             return False
 
@@ -1013,7 +1026,7 @@ async def execute_delete_messages(client: Client, message: Message):
         return
 
     chat_id = message.chat.id
-    topic_id = getattr(message, "message_thread_id", None) or getattr(message, "topic_id", None)
+    topic_id = get_message_topic_id(message)
 
     # Xây dựng mô tả bộ lọc để hiển thị cho người dùng
     filter_descs = []
@@ -1136,23 +1149,34 @@ async def user_cmd_del(client: Client, message: Message):
 
 
 CLEAN_SOURCE_HELP_TEXT = (
-    "📖 <b>HƯỚNG DẪN TẨY NGUỒN (XÓA NHÃN FORWARD) CHO VIDEO CŨ:</b>\n"
+    "📖 <b>HƯỚNG DẪN TẨY NGUỒN (XÓA NHÃN FORWARD & CHỈ GIỮ TAG):</b>\n"
     "──────────────────────\n"
-    "Tính năng quét các video trong chat/topic hiện tại đang dính nhãn <i>'Đã chuyển tiếp từ...'</i> để chuyển đổi thành tin nhắn chính chủ (bỏ hoàn toàn nhãn nguồn) và xóa tin cũ đi!\n\n"
+    "Tính năng quét các video trong <b>Topic Movie đích</b> đang dính nhãn <i>'Đã chuyển tiếp từ...'</i> để chuyển đổi thành tin nhắn chính chủ (bỏ nhãn nguồn, xóa sạch bài viết rác, chỉ giữ lại tag) và xóa tin cũ đi!\n\n"
     "👉 <b>Cách sử dụng:</b>\n"
-    "• <code>/clean_source</code> : Tẩy nguồn cho tối đa 20 video gần nhất dính nhãn forward\n"
+    "• <code>/clean_source</code> : Tẩy nguồn cho 20 video dính forward trong Topic Movie\n"
     "• <code>/clean_source 50</code> : Tẩy nguồn cho 50 video gần nhất\n"
-    "• <code>/clean_source all</code> : Tẩy toàn bộ video dính forward trong topic (tối đa 500 video)\n\n"
-    "💡 <i>Mẹo: Lệnh này sao chép trực tiếp trên server Telegram (0s/video) và tự động xóa tin nhắn cũ, giữ nguyên caption và file video!</i>"
+    "• <code>/clean_source all</code> : Tẩy toàn bộ video dính forward trong Topic Movie (tối đa 500 video)\n\n"
+    "💡 <i>Mẹo: Lệnh luôn xử lý chuẩn xác trên Topic Movie đích (không bị gửi nhầm sang topic bot)!</i>"
 )
 
 
 async def execute_clean_source(client: Client, message: Message):
-    """Quét các video dính forward trong chat/topic hiện tại, copy drop_author=True và xóa tin cũ"""
+    """Quét các video dính forward trong Topic Movie đích, copy drop_author=True và xóa tin cũ"""
     text = (message.text or "").strip()
     tokens = text.split()[1:]
     
     count = 20
+    topics = db.get_topic_destinations()
+    group_id_str = topics.get("movie_group_id") or topics.get("group_id") or "-1004495574377"
+    topic_movie_str = topics.get("topic_movie") or "317"
+
+    try:
+        dest_group_id = int(group_id_str)
+        dest_topic_id = int(topic_movie_str)
+    except ValueError:
+        dest_group_id = -1004495574377
+        dest_topic_id = 317
+
     if tokens:
         first = tokens[0].lower()
         if first in ["all", "full", "tatca"]:
@@ -1163,46 +1187,68 @@ async def execute_clean_source(client: Client, message: Message):
             await message.reply_text(CLEAN_SOURCE_HELP_TEXT)
             return
 
-    chat_id = message.chat.id
-    topic_id = getattr(message, "message_thread_id", None) or getattr(message, "topic_id", None)
+        for t in tokens:
+            if t.lower().startswith("topic:"):
+                v = t.split(":", 1)[1].strip()
+                if v.isdigit():
+                    dest_topic_id = int(v)
 
-    status_msg = await message.reply_text(f"🔍 Đang quét các video dính nhãn forward trong chat/topic (Mục tiêu: {count} video)...")
+    status_msg = await message.reply_text(
+        f"🔍 Đang quét các video dính nhãn forward trong <b>Topic Movie</b> (Topic #{dest_topic_id})...\n"
+        f"🎯 Mục tiêu: {count} video"
+    )
 
-    scan_limit = min(count * 5, 1000)
+    scan_limit = min(count * 6, 1200)
     matching_msg_ids = []
 
+    # 1. Quét chuẩn xác các tin nhắn thuộc Topic Movie bằng get_discussion_replies
     try:
-        async for m in user.get_chat_history(chat_id, limit=scan_limit):
+        async for m in user.get_discussion_replies(dest_group_id, dest_topic_id, limit=scan_limit):
             if m.id == status_msg.id or m.id == message.id:
-                continue
-            if topic_id and getattr(m, "message_thread_id", None) != topic_id:
                 continue
             is_fwd = bool(m.forward_date or m.forward_from or m.forward_from_chat)
             if is_video_message(m) and is_fwd:
                 matching_msg_ids.append(m.id)
                 if len(matching_msg_ids) >= count:
                     break
-    except Exception as e:
-        await status_msg.edit_text(f"❌ Không thể đọc lịch sử tin nhắn: {e}")
-        return
+    except Exception as exc:
+        print(f"[get_discussion_replies error] {exc}, falling back to get_chat_history", flush=True)
+
+    # 2. Fallback nếu get_discussion_replies không tìm thấy tin nhắn
+    if not matching_msg_ids:
+        try:
+            async for m in user.get_chat_history(dest_group_id, limit=scan_limit):
+                if m.id == status_msg.id or m.id == message.id:
+                    continue
+                m_top = get_message_topic_id(m)
+                if dest_topic_id and m_top != dest_topic_id:
+                    continue
+                is_fwd = bool(m.forward_date or m.forward_from or m.forward_from_chat)
+                if is_video_message(m) and is_fwd:
+                    matching_msg_ids.append(m.id)
+                    if len(matching_msg_ids) >= count:
+                        break
+        except Exception as e:
+            await status_msg.edit_text(f"❌ Không thể đọc lịch sử tin nhắn Topic Movie: {e}")
+            return
 
     if not matching_msg_ids:
-        await status_msg.edit_text("ℹ️ Không tìm thấy video nào dính nhãn forward trong phạm vi quét!")
+        await status_msg.edit_text(f"ℹ️ Không tìm thấy video nào dính nhãn forward trong Topic Movie (#{dest_topic_id})!")
         return
 
     matching_msg_ids.reverse()
     total_found = len(matching_msg_ids)
 
     await status_msg.edit_text(
-        f"⚡ <b>Tìm thấy {total_found} video dính nhãn forward!</b>\n"
-        f"🔄 Đang tiến hành làm sạch (Bỏ nhãn forward ➔ Xóa tin cũ)..."
+        f"⚡ <b>Tìm thấy {total_found} video dính nhãn forward trong Topic #{dest_topic_id}!</b>\n"
+        f"🔄 Đang tiến hành làm sạch (Bỏ nhãn forward ➔ Chỉ giữ tag ➔ Xóa tin cũ)..."
     )
 
     try:
-        chat_obj = await user.get_chat(chat_id)
+        chat_obj = await user.get_chat(dest_group_id)
         peer = await user.resolve_peer(chat_obj.id)
     except Exception:
-        peer = await user.resolve_peer(chat_id)
+        peer = await user.resolve_peer(dest_group_id)
 
     cleaned_total = 0
     error_count = 0
@@ -1212,7 +1258,7 @@ async def execute_clean_source(client: Client, message: Message):
     for idx, mid in enumerate(matching_msg_ids, start=1):
         clean_tags = ""
         try:
-            old_msg = await user.get_messages(chat_id, mid)
+            old_msg = await user.get_messages(dest_group_id, mid)
             if old_msg:
                 clean_tags = extract_tags_only_caption(old_msg.caption or old_msg.text or "")
         except Exception:
@@ -1221,31 +1267,31 @@ async def execute_clean_source(client: Client, message: Message):
         copied_ok = False
         try:
             await user.copy_message(
-                chat_id=chat_id,
-                from_chat_id=chat_id,
+                chat_id=dest_group_id,
+                from_chat_id=dest_group_id,
                 message_id=mid,
                 caption=clean_tags,
-                reply_to_message_id=topic_id
+                reply_to_message_id=dest_topic_id
             )
             copied_ok = True
             cleaned_total += 1
             try:
-                await user.delete_messages(chat_id=chat_id, message_ids=[mid])
+                await user.delete_messages(chat_id=dest_group_id, message_ids=[mid])
             except Exception:
                 pass
         except errors.FloodWait as fw:
             await asyncio.sleep(fw.value + 1)
             try:
                 await user.copy_message(
-                    chat_id=chat_id,
-                    from_chat_id=chat_id,
+                    chat_id=dest_group_id,
+                    from_chat_id=dest_group_id,
                     message_id=mid,
                     caption=clean_tags,
-                    reply_to_message_id=topic_id
+                    reply_to_message_id=dest_topic_id
                 )
                 copied_ok = True
                 cleaned_total += 1
-                await user.delete_messages(chat_id=chat_id, message_ids=[mid])
+                await user.delete_messages(chat_id=dest_group_id, message_ids=[mid])
             except Exception as e_retry:
                 print(f"[Clean Retry Error {mid}] {e_retry}", flush=True)
         except Exception as err:
@@ -1257,21 +1303,21 @@ async def execute_clean_source(client: Client, message: Message):
                         from_peer=peer,
                         id=[mid],
                         random_id=[user.rnd_id()],
-                        top_msg_id=topic_id,
+                        top_msg_id=dest_topic_id,
                         drop_author=True,
                         drop_media_captions=drop_cap
                     )
                 )
                 copied_ok = True
                 cleaned_total += 1
-                await user.delete_messages(chat_id=chat_id, message_ids=[mid])
+                await user.delete_messages(chat_id=dest_group_id, message_ids=[mid])
                 if clean_tags and hasattr(r, "updates"):
                     for u in r.updates:
                         msg_obj = getattr(u, "message", None)
                         if msg_obj and getattr(msg_obj, "id", None):
                             try:
                                 await user.edit_message_caption(
-                                    chat_id=chat_id,
+                                    chat_id=dest_group_id,
                                     message_id=msg_obj.id,
                                     caption=clean_tags
                                 )
@@ -1292,6 +1338,7 @@ async def execute_clean_source(client: Client, message: Message):
             try:
                 await status_msg.edit_text(
                     f"⚡ <b>Đang tẩy sạch nguồn & lọc tag ({cleaned_total}/{total_found} - {pct}%):</b>\n"
+                    f"📂 <b>Đích đến:</b> Topic Movie <code>#{dest_topic_id}</code>\n"
                     f"• Đã chuyển thành chính chủ (chỉ giữ tag) & xóa tin cũ: <b>{cleaned_total}</b>\n"
                     f"• Lỗi: <code>{error_count}</code>\n"
                     f"⏱ Thời gian: <code>{int(now - start_time)}s</code>"
@@ -1305,10 +1352,11 @@ async def execute_clean_source(client: Client, message: Message):
     await status_msg.edit_text(
         f"✅ <b>HOÀN TẤT TẨY NGUỒN VIDEO!</b>\n"
         f"──────────────────────\n"
+        f"📂 <b>Đích đến:</b> Topic Movie <code>#{dest_topic_id}</code>\n"
         f"🎬 <b>Tổng video đã làm sạch:</b> <code>{cleaned_total}/{total_found}</code>\n"
         f"⚠️ <b>Lỗi:</b> <code>{error_count}</code>\n"
         f"⏱ <b>Thời gian:</b> <code>{elapsed}s</code>\n"
-        f"💡 <i>Các video cũ đã được thay thế bằng video chính chủ không còn nhãn Forward!</i>"
+        f"💡 <i>Các video cũ đã được thay thế bằng video chính chủ chỉ giữ lại tag trong đúng Topic Movie!</i>"
     )
 
 
