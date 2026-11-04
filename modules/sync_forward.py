@@ -846,6 +846,8 @@ def parse_del_args(text: str) -> tuple:
             msg_type = "audio"
         elif t == "media":
             msg_type = "media"
+        elif t in ("fwd", "forward", "nguon", "chuyentiep"):
+            msg_type = "fwd"
         elif t in ("bot", "bots"):
             msg_type = "bot"
         elif t in ("all", "tatca", "full"):
@@ -886,8 +888,11 @@ def check_message_matches(msg: Message, msg_type: str, dur_op: str, dur_sec: flo
     is_media = bool(is_video or is_photo or is_audio or msg.document or msg.sticker)
     is_text = bool((msg.text or (msg.caption and not is_media)) and not is_media)
     is_bot = bool(msg.from_user and msg.from_user.is_bot)
+    is_fwd = bool(msg.forward_date or msg.forward_from or msg.forward_from_chat)
 
     if msg_type == "video" and not is_video:
+        return False
+    elif msg_type == "fwd" and not (is_video and is_fwd):
         return False
     elif msg_type == "text" and not is_text:
         return False
@@ -951,6 +956,7 @@ async def execute_delete_messages(client: Client, message: Message):
         "audio": "🎵 Audio/MP3",
         "media": "📦 Media",
         "bot": "🤖 Bot",
+        "fwd": "🔄 Video Dính Nguồn (Forward)",
     }
     if msg_type:
         filter_descs.append(f"Loại: <b>{type_names.get(msg_type, msg_type)}</b>")
@@ -1059,4 +1065,162 @@ async def user_cmd_del(client: Client, message: Message):
     if message.chat.id in CONTROL_CHATS and raw_text.startswith(("/", ".")):
         return
     await execute_delete_messages(client, message)
+
+
+CLEAN_SOURCE_HELP_TEXT = (
+    "📖 <b>HƯỚNG DẪN TẨY NGUỒN (XÓA NHÃN FORWARD) CHO VIDEO CŨ:</b>\n"
+    "──────────────────────\n"
+    "Tính năng quét các video trong chat/topic hiện tại đang dính nhãn <i>'Đã chuyển tiếp từ...'</i> để chuyển đổi thành tin nhắn chính chủ (bỏ hoàn toàn nhãn nguồn) và xóa tin cũ đi!\n\n"
+    "👉 <b>Cách sử dụng:</b>\n"
+    "• <code>/clean_source</code> : Tẩy nguồn cho tối đa 20 video gần nhất dính nhãn forward\n"
+    "• <code>/clean_source 50</code> : Tẩy nguồn cho 50 video gần nhất\n"
+    "• <code>/clean_source all</code> : Tẩy toàn bộ video dính forward trong topic (tối đa 500 video)\n\n"
+    "💡 <i>Mẹo: Lệnh này sao chép trực tiếp trên server Telegram (0s/video) và tự động xóa tin nhắn cũ, giữ nguyên caption và file video!</i>"
+)
+
+
+async def execute_clean_source(client: Client, message: Message):
+    """Quét các video dính forward trong chat/topic hiện tại, copy drop_author=True và xóa tin cũ"""
+    text = (message.text or "").strip()
+    tokens = text.split()[1:]
+    
+    count = 20
+    if tokens:
+        first = tokens[0].lower()
+        if first in ["all", "full", "tatca"]:
+            count = 500
+        elif first.isdigit():
+            count = max(1, min(int(first), 500))
+        elif first in ["help", "huongdan", "?"]:
+            await message.reply_text(CLEAN_SOURCE_HELP_TEXT)
+            return
+
+    chat_id = message.chat.id
+    topic_id = getattr(message, "message_thread_id", None) or getattr(message, "topic_id", None)
+
+    status_msg = await message.reply_text(f"🔍 Đang quét các video dính nhãn forward trong chat/topic (Mục tiêu: {count} video)...")
+
+    scan_limit = min(count * 5, 1000)
+    matching_msg_ids = []
+
+    try:
+        async for m in user.get_chat_history(chat_id, limit=scan_limit):
+            if m.id == status_msg.id or m.id == message.id:
+                continue
+            if topic_id and getattr(m, "message_thread_id", None) != topic_id:
+                continue
+            is_fwd = bool(m.forward_date or m.forward_from or m.forward_from_chat)
+            if is_video_message(m) and is_fwd:
+                matching_msg_ids.append(m.id)
+                if len(matching_msg_ids) >= count:
+                    break
+    except Exception as e:
+        await status_msg.edit_text(f"❌ Không thể đọc lịch sử tin nhắn: {e}")
+        return
+
+    if not matching_msg_ids:
+        await status_msg.edit_text("ℹ️ Không tìm thấy video nào dính nhãn forward trong phạm vi quét!")
+        return
+
+    matching_msg_ids.reverse()
+    total_found = len(matching_msg_ids)
+
+    await status_msg.edit_text(
+        f"⚡ <b>Tìm thấy {total_found} video dính nhãn forward!</b>\n"
+        f"🔄 Đang tiến hành làm sạch (Bỏ nhãn forward ➔ Xóa tin cũ)..."
+    )
+
+    try:
+        chat_obj = await user.get_chat(chat_id)
+        peer = await user.resolve_peer(chat_obj.id)
+    except Exception:
+        peer = await user.resolve_peer(chat_id)
+
+    chunk_size = 10
+    cleaned_total = 0
+    error_count = 0
+    start_time = time.time()
+
+    for i in range(0, total_found, chunk_size):
+        chunk = matching_msg_ids[i:i + chunk_size]
+        try:
+            await user.invoke(
+                raw.functions.messages.ForwardMessages(
+                    to_peer=peer,
+                    from_peer=peer,
+                    id=chunk,
+                    random_id=[user.rnd_id() for _ in chunk],
+                    top_msg_id=topic_id,
+                    drop_author=True
+                )
+            )
+            cleaned_total += len(chunk)
+            try:
+                await user.delete_messages(chat_id=chat_id, message_ids=chunk)
+            except Exception as del_err:
+                print(f"[Clean Delete Error] {del_err}", flush=True)
+        except errors.FloodWait as fw:
+            await asyncio.sleep(fw.value + 1)
+            try:
+                await user.invoke(
+                    raw.functions.messages.ForwardMessages(
+                        to_peer=peer,
+                        from_peer=peer,
+                        id=chunk,
+                        random_id=[user.rnd_id() for _ in chunk],
+                        top_msg_id=topic_id,
+                        drop_author=True
+                    )
+                )
+                cleaned_total += len(chunk)
+                await user.delete_messages(chat_id=chat_id, message_ids=chunk)
+            except Exception as retry_err:
+                error_count += len(chunk)
+                print(f"[Clean Forward Retry Error] {retry_err}", flush=True)
+        except Exception as err:
+            error_count += len(chunk)
+            print(f"[Clean Forward Error] {err}", flush=True)
+
+        pct = int(cleaned_total / total_found * 100)
+        try:
+            await status_msg.edit_text(
+                f"⚡ <b>Đang tẩy sạch nhãn nguồn ({cleaned_total}/{total_found} - {pct}%):</b>\n"
+                f"• Đã chuyển thành chính chủ & xóa tin cũ: <b>{cleaned_total}</b>\n"
+                f"• Lỗi: <code>{error_count}</code>\n"
+                f"⏱ Thời gian: <code>{int(time.time() - start_time)}s</code>"
+            )
+        except Exception:
+            pass
+
+        await asyncio.sleep(1.5)
+
+    elapsed = int(time.time() - start_time)
+    await status_msg.edit_text(
+        f"✅ <b>HOÀN TẤT TẨY NGUỒN VIDEO!</b>\n"
+        f"──────────────────────\n"
+        f"🎬 <b>Tổng video đã làm sạch:</b> <code>{cleaned_total}/{total_found}</code>\n"
+        f"⚠️ <b>Lỗi:</b> <code>{error_count}</code>\n"
+        f"⏱ <b>Thời gian:</b> <code>{elapsed}s</code>\n"
+        f"💡 <i>Các video cũ đã được thay thế bằng video chính chủ không còn nhãn Forward!</i>"
+    )
+
+
+CLEAN_SOURCE_COMMANDS = ["clean_source", "strip_source", "purify", "tay_nguon", "xoanguon"]
+
+
+@bot.on_message(filters.command(CLEAN_SOURCE_COMMANDS))
+async def bot_cmd_clean_source(client: Client, message: Message):
+    sender_id = message.from_user.id if message.from_user else None
+    if sender_id and not is_authorized_admin(sender_id):
+        await message.reply_text("⛔ Bạn không có quyền sử dụng lệnh này.")
+        return
+    await execute_clean_source(client, message)
+
+
+@user.on_message((filters.me | filters.outgoing) & filters.command(CLEAN_SOURCE_COMMANDS, prefixes=["/", "."]))
+async def user_cmd_clean_source(client: Client, message: Message):
+    raw_text = getattr(message, "text", "") or ""
+    if message.chat.id in CONTROL_CHATS and raw_text.startswith(("/", ".")):
+        return
+    await execute_clean_source(client, message)
 

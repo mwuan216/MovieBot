@@ -156,6 +156,7 @@ async def register_bot_commands(client: Client, scope_type: str = "default") -> 
         BotCommand("cancel_all", "🛑 Hủy toàn bộ hàng đợi tải"),
         BotCommand("sync_vid", "⚡ Copy sạch video từ kênh/nhóm (chính chủ, 0s)"),
         BotCommand("reup", "💾 Tải & Re-Upload video mới độc quyền"),
+        BotCommand("clean_source", "🧹 Tẩy nhãn forward cho video cũ trong topic"),
         BotCommand("source", "⚙️ Quản lý nguồn Referer chống 403"),
         BotCommand("log", "📜 Xem log hệ thống bot gần nhất"),
         BotCommand("id", "🆔 Lấy Chat ID, Topic ID, User ID"),
