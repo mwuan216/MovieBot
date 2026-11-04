@@ -41,6 +41,7 @@ from modules.antigravity import sync_gemini_creds, ensure_keyring_credential
 
 # 3. Register message & callback handlers across all modules
 import modules.sync_forward
+import modules.cleaner
 import modules.sniffer_handlers
 import modules.cut
 import modules.admin
