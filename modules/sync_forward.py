@@ -93,6 +93,38 @@ def message_matches_tags(msg: Message, tags: list[str]) -> bool:
     return False
 
 
+def extract_tags_only_caption(raw_text: str) -> str:
+    """
+    Trích xuất chỉ giữ lại các tag / hashtag từ caption của tin nhắn gốc.
+    Xóa sạch 100% nội dung quảng cáo, liên kết, mô tả gốc.
+    """
+    if not raw_text:
+        return ""
+
+    # 1. Tìm tất cả các #hashtag có sẵn trong bài đăng gốc (bao gồm cả Unicode tiếng Việt)
+    found_tags = re.findall(r'#[\w\u00C0-\u1EF9]+', raw_text)
+    
+    unique_tags = []
+    seen = set()
+    for t in found_tags:
+        t_clean = t.strip()
+        t_lower = t_clean.lower()
+        if t_lower not in seen and len(t_clean) > 1:
+            seen.add(t_lower)
+            unique_tags.append(t_clean)
+
+    if unique_tags:
+        return " ".join(unique_tags)
+
+    # 2. Nếu không có hashtag dạng #tag, kiểm tra mã phim (vd: SSIS-123, FC2-PPV-123)
+    code_match = re.search(r'\b([A-Za-z0-9]+-[A-Za-z0-9]+-\d+|[A-Za-z]{2,6}-\d{2,6}|FC2[-_]PPV[-_]\d+)\b', raw_text, re.IGNORECASE)
+    if code_match:
+        code_tag = f"#{code_match.group(1).upper().replace('-', '_')}"
+        return code_tag
+
+    return ""
+
+
 def _unit_to_seconds(val: float, unit: str) -> int:
     unit = (unit or "m").lower()
     if unit in ["h", "gio", "hour", "hours"]:
@@ -515,6 +547,7 @@ async def execute_sync_video_process(responder_client: Client, message: Message,
 
         try:
             video_msg_ids = []
+            video_captions = {}
             async for msg in user.get_chat_history(actual_source_id):
                 if SYNC_TASK_STATE["cancel"]:
                     break
@@ -522,6 +555,8 @@ async def execute_sync_video_process(responder_client: Client, message: Message,
                 if is_video_message(msg):
                     if sync_filter.matches(msg):
                         video_msg_ids.append(msg.id)
+                        raw_c = msg.caption or msg.text or ""
+                        video_captions[msg.id] = extract_tags_only_caption(raw_c)
                         if limit and len(video_msg_ids) >= limit:
                             break
 
@@ -570,62 +605,95 @@ async def execute_sync_video_process(responder_client: Client, message: Message,
             from_peer = await user.resolve_peer(actual_source_id)
 
             if sync_mode == "copy":
-                chunk_size = 10
                 is_restricted_err = False
-                for i in range(0, total_videos, chunk_size):
+                for idx, vid_id in enumerate(video_msg_ids, start=1):
                     if SYNC_TASK_STATE["cancel"]:
                         break
 
-                    chunk = video_msg_ids[i:i + chunk_size]
+                    clean_tags = video_captions.get(vid_id, "")
+                    copied_ok = False
+
+                    # Cách 1: Ưu tiên copy_message để vừa xóa nhãn forward vừa chỉ giữ lại tag
                     try:
-                        await user.invoke(
-                            raw.functions.messages.ForwardMessages(
-                                to_peer=to_peer,
-                                from_peer=from_peer,
-                                id=chunk,
-                                random_id=[user.rnd_id() for _ in chunk],
-                                top_msg_id=target_topic_id,
-                                drop_author=True
-                            )
+                        await user.copy_message(
+                            chat_id=target_group_id,
+                            from_chat_id=actual_source_id,
+                            message_id=vid_id,
+                            caption=clean_tags,
+                            reply_to_message_id=target_topic_id
                         )
-                        forwarded_count += len(chunk)
+                        forwarded_count += 1
+                        copied_ok = True
                     except errors.FloodWait as fw:
                         await asyncio.sleep(fw.value + 1)
                         try:
-                            await user.invoke(
-                                raw.functions.messages.ForwardMessages(
-                                    to_peer=to_peer,
-                                    from_peer=from_peer,
-                                    id=chunk,
-                                    random_id=[user.rnd_id() for _ in chunk],
-                                    top_msg_id=target_topic_id,
-                                    drop_author=True
-                                )
+                            await user.copy_message(
+                                chat_id=target_group_id,
+                                from_chat_id=actual_source_id,
+                                message_id=vid_id,
+                                caption=clean_tags,
+                                reply_to_message_id=target_topic_id
                             )
-                            forwarded_count += len(chunk)
-                        except Exception as err:
-                            error_count += len(chunk)
-                            print(f"[Sync Forward Error retry] {err}", flush=True)
+                            forwarded_count += 1
+                            copied_ok = True
+                        except Exception as e_retry:
+                            print(f"[Copy retry error {vid_id}] {e_retry}", flush=True)
                     except errors.ChatForwardsRestricted:
                         is_restricted_err = True
                         break
-                    except Exception as err:
-                        error_count += len(chunk)
-                        print(f"[Sync Forward Error] {err}", flush=True)
+                    except Exception as copy_err:
+                        # Fallback nếu copy_message qua file_id lỗi: Dùng ForwardMessages + edit_message_caption
+                        try:
+                            drop_cap = (clean_tags == "")
+                            r = await user.invoke(
+                                raw.functions.messages.ForwardMessages(
+                                    to_peer=to_peer,
+                                    from_peer=from_peer,
+                                    id=[vid_id],
+                                    random_id=[user.rnd_id()],
+                                    top_msg_id=target_topic_id,
+                                    drop_author=True,
+                                    drop_media_captions=drop_cap
+                                )
+                            )
+                            forwarded_count += 1
+                            copied_ok = True
+                            if clean_tags and hasattr(r, "updates"):
+                                for u in r.updates:
+                                    msg_obj = getattr(u, "message", None)
+                                    if msg_obj and getattr(msg_obj, "id", None):
+                                        try:
+                                            await user.edit_message_caption(
+                                                chat_id=target_group_id,
+                                                message_id=msg_obj.id,
+                                                caption=clean_tags
+                                            )
+                                        except Exception:
+                                            pass
+                                        break
+                        except errors.ChatForwardsRestricted:
+                            is_restricted_err = True
+                            break
+                        except Exception as fwd_err:
+                            error_count += 1
+                            print(f"[Sync Copy/Forward Error {vid_id}] {fwd_err}", flush=True)
+
+                    if not copied_ok and not is_restricted_err:
+                        error_count += 1
 
                     now = time.time()
-                    if now - last_update > 3.0 or forwarded_count == total_videos:
+                    if now - last_update > 3.0 or (forwarded_count + error_count) == total_videos:
                         last_update = now
-                        pct = int(forwarded_count / total_videos * 100)
+                        pct = int((forwarded_count + error_count) / total_videos * 100)
                         try:
                             await status_msg.edit_text(
                                 f"⚡ <b>Đang Copy Siêu Tốc sang Topic Movie:</b>\n"
                                 f"──────────────────────\n"
                                 f"📍 <b>Nguồn:</b> <b>{html.escape(source_title)}</b>\n"
                                 f"🎬 <b>Tiến độ:</b> <code>{forwarded_count}/{total_videos}</code> (<b>{pct}%</b>)\n"
+                                f"🏷 <b>Caption:</b> <i>Đã xóa sạch bài gốc, chỉ giữ lại tag</i>\n"
                                 f"⚠️ <b>Lỗi:</b> <code>{error_count}</code>\n"
-                                f"⏱ <b>Thời gian:</b> <code>{int(now - start_time)}s</code>\n"
-                                f"<i>(Tin nhắn gửi dạng chính chủ, xóa sạch nhãn Forward)</i>",
+                                f"⏱ <b>Thời gian:</b> <code>{int(now - start_time)}s</code>",
                                 reply_markup=InlineKeyboardMarkup([[
                                     InlineKeyboardButton("🛑 Dừng đồng bộ", callback_data="cancel_sync_saved")
                                 ]])
@@ -633,7 +701,7 @@ async def execute_sync_video_process(responder_client: Client, message: Message,
                         except Exception:
                             pass
 
-                    await asyncio.sleep(1.5)
+                    await asyncio.sleep(0.3)
 
                 if is_restricted_err:
                     await status_msg.edit_text(
@@ -660,7 +728,7 @@ async def execute_sync_video_process(responder_client: Client, message: Message,
                         if not src_msg or not is_video_message(src_msg):
                             continue
 
-                        caption = src_msg.caption or (src_msg.video and getattr(src_msg.video, "file_name", None)) or ""
+                        caption = extract_tags_only_caption(src_msg.caption or src_msg.text or "")
                         file_size = get_message_file_size(src_msg)
                         duration_hint = get_message_duration(src_msg)
                         size_str = f" ({format_bytes(file_size)})" if file_size > 0 else ""
@@ -1136,63 +1204,102 @@ async def execute_clean_source(client: Client, message: Message):
     except Exception:
         peer = await user.resolve_peer(chat_id)
 
-    chunk_size = 10
     cleaned_total = 0
     error_count = 0
     start_time = time.time()
+    last_update = 0.0
 
-    for i in range(0, total_found, chunk_size):
-        chunk = matching_msg_ids[i:i + chunk_size]
+    for idx, mid in enumerate(matching_msg_ids, start=1):
+        clean_tags = ""
         try:
-            await user.invoke(
-                raw.functions.messages.ForwardMessages(
-                    to_peer=peer,
-                    from_peer=peer,
-                    id=chunk,
-                    random_id=[user.rnd_id() for _ in chunk],
-                    top_msg_id=topic_id,
-                    drop_author=True
-                )
-            )
-            cleaned_total += len(chunk)
-            try:
-                await user.delete_messages(chat_id=chat_id, message_ids=chunk)
-            except Exception as del_err:
-                print(f"[Clean Delete Error] {del_err}", flush=True)
-        except errors.FloodWait as fw:
-            await asyncio.sleep(fw.value + 1)
-            try:
-                await user.invoke(
-                    raw.functions.messages.ForwardMessages(
-                        to_peer=peer,
-                        from_peer=peer,
-                        id=chunk,
-                        random_id=[user.rnd_id() for _ in chunk],
-                        top_msg_id=topic_id,
-                        drop_author=True
-                    )
-                )
-                cleaned_total += len(chunk)
-                await user.delete_messages(chat_id=chat_id, message_ids=chunk)
-            except Exception as retry_err:
-                error_count += len(chunk)
-                print(f"[Clean Forward Retry Error] {retry_err}", flush=True)
-        except Exception as err:
-            error_count += len(chunk)
-            print(f"[Clean Forward Error] {err}", flush=True)
-
-        pct = int(cleaned_total / total_found * 100)
-        try:
-            await status_msg.edit_text(
-                f"⚡ <b>Đang tẩy sạch nhãn nguồn ({cleaned_total}/{total_found} - {pct}%):</b>\n"
-                f"• Đã chuyển thành chính chủ & xóa tin cũ: <b>{cleaned_total}</b>\n"
-                f"• Lỗi: <code>{error_count}</code>\n"
-                f"⏱ Thời gian: <code>{int(time.time() - start_time)}s</code>"
-            )
+            old_msg = await user.get_messages(chat_id, mid)
+            if old_msg:
+                clean_tags = extract_tags_only_caption(old_msg.caption or old_msg.text or "")
         except Exception:
             pass
 
-        await asyncio.sleep(1.5)
+        copied_ok = False
+        try:
+            await user.copy_message(
+                chat_id=chat_id,
+                from_chat_id=chat_id,
+                message_id=mid,
+                caption=clean_tags,
+                reply_to_message_id=topic_id
+            )
+            copied_ok = True
+            cleaned_total += 1
+            try:
+                await user.delete_messages(chat_id=chat_id, message_ids=[mid])
+            except Exception:
+                pass
+        except errors.FloodWait as fw:
+            await asyncio.sleep(fw.value + 1)
+            try:
+                await user.copy_message(
+                    chat_id=chat_id,
+                    from_chat_id=chat_id,
+                    message_id=mid,
+                    caption=clean_tags,
+                    reply_to_message_id=topic_id
+                )
+                copied_ok = True
+                cleaned_total += 1
+                await user.delete_messages(chat_id=chat_id, message_ids=[mid])
+            except Exception as e_retry:
+                print(f"[Clean Retry Error {mid}] {e_retry}", flush=True)
+        except Exception as err:
+            try:
+                drop_cap = (clean_tags == "")
+                r = await user.invoke(
+                    raw.functions.messages.ForwardMessages(
+                        to_peer=peer,
+                        from_peer=peer,
+                        id=[mid],
+                        random_id=[user.rnd_id()],
+                        top_msg_id=topic_id,
+                        drop_author=True,
+                        drop_media_captions=drop_cap
+                    )
+                )
+                copied_ok = True
+                cleaned_total += 1
+                await user.delete_messages(chat_id=chat_id, message_ids=[mid])
+                if clean_tags and hasattr(r, "updates"):
+                    for u in r.updates:
+                        msg_obj = getattr(u, "message", None)
+                        if msg_obj and getattr(msg_obj, "id", None):
+                            try:
+                                await user.edit_message_caption(
+                                    chat_id=chat_id,
+                                    message_id=msg_obj.id,
+                                    caption=clean_tags
+                                )
+                            except Exception:
+                                pass
+                            break
+            except Exception as fwd_err:
+                error_count += 1
+                print(f"[Clean Forward/Edit Error {mid}] {fwd_err}", flush=True)
+
+        if not copied_ok:
+            error_count += 1
+
+        now = time.time()
+        if now - last_update > 2.5 or (cleaned_total + error_count) == total_found:
+            last_update = now
+            pct = int((cleaned_total + error_count) / total_found * 100)
+            try:
+                await status_msg.edit_text(
+                    f"⚡ <b>Đang tẩy sạch nguồn & lọc tag ({cleaned_total}/{total_found} - {pct}%):</b>\n"
+                    f"• Đã chuyển thành chính chủ (chỉ giữ tag) & xóa tin cũ: <b>{cleaned_total}</b>\n"
+                    f"• Lỗi: <code>{error_count}</code>\n"
+                    f"⏱ Thời gian: <code>{int(now - start_time)}s</code>"
+                )
+            except Exception:
+                pass
+
+        await asyncio.sleep(0.3)
 
     elapsed = int(time.time() - start_time)
     await status_msg.edit_text(
