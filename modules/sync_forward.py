@@ -600,13 +600,25 @@ async def execute_sync_video_process(responder_client: Client, message: Message,
                             "supports_streaming": True,
                             "reply_to_message_id": target_topic_id
                         }
+                        uploader = bot if bot and str(target_group_id).lower() != "me" else user
                         try:
-                            await user.send_video(**upload_kwargs)
+                            await uploader.send_video(**upload_kwargs)
                             forwarded_count += 1
                         except Exception as upload_err:
-                            if "reply_to_message_id" in upload_kwargs:
+                            if uploader == bot and str(target_group_id).lower() != "me":
+                                try:
+                                    await user.send_video(**upload_kwargs)
+                                    forwarded_count += 1
+                                except Exception as ue:
+                                    if "reply_to_message_id" in upload_kwargs:
+                                        upload_kwargs.pop("reply_to_message_id", None)
+                                        await user.send_video(**upload_kwargs)
+                                        forwarded_count += 1
+                                    else:
+                                        raise ue
+                            elif "reply_to_message_id" in upload_kwargs:
                                 upload_kwargs.pop("reply_to_message_id", None)
-                                await user.send_video(**upload_kwargs)
+                                await uploader.send_video(**upload_kwargs)
                                 forwarded_count += 1
                             else:
                                 raise upload_err

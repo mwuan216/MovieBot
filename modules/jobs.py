@@ -97,13 +97,25 @@ class UploadTracker:
         self.last_bytes = 0
         self.cancel_check = cancel_check
         self.start_time = time.time()
+        self._is_updating = False
+
+    async def _safe_edit_background(self, text: str, markup):
+        try:
+            if self.message:
+                await self.message.edit_text(text, reply_markup=markup)
+        except errors.FloodWait as fw:
+            self.last_update = time.time() + fw.value
+        except Exception:
+            pass
+        finally:
+            self._is_updating = False
 
     async def callback(self, current, total):
         if self.cancel_check and self.cancel_check():
             raise asyncio.CancelledError()
 
         now = time.time()
-        if now - self.last_update < 4.5 and current != total:
+        if now - self.last_update < 4.0 and current != total:
             return
 
         dt = now - self.last_update if self.last_update > 0 else (now - self.start_time)
@@ -135,19 +147,17 @@ class UploadTracker:
         else:
             header_text = f"{media_icon} <b>[Job #{self.job_id}] Đang tải {media_label} lên {self.dest_title}...</b>"
 
-        try:
-            await self.message.edit_text(
-                f"{header_text}\n"
-                f"<code>{bar}</code>\n"
-                f"📊 Đã gửi: <code>{cur_mb:.1f} MB</code> / <code>{tot_mb:.1f} MB</code>\n"
-                f"⚡ Tốc độ: <code>{speed_mb:.2f} MB/s</code> | ⏱ Còn lại: <code>{eta_str}</code>\n"
-                f"👉 Bấm nút bên dưới để hủy ngay tác vụ này.",
-                reply_markup=cancel_markup
-            )
-        except errors.FloodWait as fw:
-            self.last_update = now + fw.value
-        except Exception:
-            pass
+        edit_text_content = (
+            f"{header_text}\n"
+            f"<code>{bar}</code>\n"
+            f"📊 Đã gửi: <code>{cur_mb:.1f} MB</code> / <code>{tot_mb:.1f} MB</code>\n"
+            f"⚡ Tốc độ: <code>{speed_mb:.2f} MB/s</code> | ⏱ Còn lại: <code>{eta_str}</code>\n"
+            f"👉 Bấm nút bên dưới để hủy ngay tác vụ này."
+        )
+
+        if not self._is_updating:
+            self._is_updating = True
+            asyncio.create_task(self._safe_edit_background(edit_text_content, cancel_markup))
 
 
 async def cancel_specific_job(message: Message, job_id: int):
@@ -580,16 +590,27 @@ async def run_pipeline_job(job: DownloadJob):
                     cur_size = os.path.getsize(file_path) if os.path.exists(file_path) else 0
                     upload_timeout = max(900, min(2700, int(cur_size / (500 * 1024)) + 300))
 
+                    uploader = user if str(target_dest).lower() == "me" else bot
                     try:
-                        await asyncio.wait_for(user.send_audio(**upload_kwargs), timeout=upload_timeout)
+                        await asyncio.wait_for(uploader.send_audio(**upload_kwargs), timeout=upload_timeout)
                     except asyncio.TimeoutError:
                         raise TimeoutError(f"Upload audio bị quá thời gian cho phép ({upload_timeout}s)")
                     except Exception as e:
-                        if "reply_to_message_id" in upload_kwargs:
+                        if uploader == bot and str(target_dest).lower() != "me":
+                            logger.warning(f"Bot upload audio thất bại: {e}. Thử fallback qua Userbot...")
+                            try:
+                                await asyncio.wait_for(user.send_audio(**upload_kwargs), timeout=upload_timeout)
+                            except Exception as ue:
+                                if "reply_to_message_id" in upload_kwargs:
+                                    upload_kwargs.pop("reply_to_message_id", None)
+                                    await asyncio.wait_for(user.send_audio(**upload_kwargs), timeout=upload_timeout)
+                                else:
+                                    raise ue
+                        elif "reply_to_message_id" in upload_kwargs:
                             logger.warning(f"Lỗi gửi audio vào topic #{target_thread_id}: {e}. Thử gửi trực tiếp vào nhóm...")
                             upload_kwargs.pop("reply_to_message_id", None)
                             try:
-                                await asyncio.wait_for(user.send_audio(**upload_kwargs), timeout=upload_timeout)
+                                await asyncio.wait_for(uploader.send_audio(**upload_kwargs), timeout=upload_timeout)
                             except asyncio.TimeoutError:
                                 raise TimeoutError(f"Upload audio bị quá thời gian cho phép ({upload_timeout}s)")
                         else:
@@ -627,16 +648,27 @@ async def run_pipeline_job(job: DownloadJob):
                     cur_size = os.path.getsize(file_path) if os.path.exists(file_path) else 0
                     upload_timeout = max(900, min(2700, int(cur_size / (500 * 1024)) + 300))
 
+                    uploader = user if str(target_dest).lower() == "me" else bot
                     try:
-                        await asyncio.wait_for(user.send_video(**upload_kwargs), timeout=upload_timeout)
+                        await asyncio.wait_for(uploader.send_video(**upload_kwargs), timeout=upload_timeout)
                     except asyncio.TimeoutError:
                         raise TimeoutError(f"Upload video bị quá thời gian cho phép ({upload_timeout}s)")
                     except Exception as e:
-                        if "reply_to_message_id" in upload_kwargs:
+                        if uploader == bot and str(target_dest).lower() != "me":
+                            logger.warning(f"Bot upload video thất bại: {e}. Thử fallback qua Userbot...")
+                            try:
+                                await asyncio.wait_for(user.send_video(**upload_kwargs), timeout=upload_timeout)
+                            except Exception as ue:
+                                if "reply_to_message_id" in upload_kwargs:
+                                    upload_kwargs.pop("reply_to_message_id", None)
+                                    await asyncio.wait_for(user.send_video(**upload_kwargs), timeout=upload_timeout)
+                                else:
+                                    raise ue
+                        elif "reply_to_message_id" in upload_kwargs:
                             logger.warning(f"Lỗi gửi video vào topic #{target_thread_id}: {e}. Thử gửi trực tiếp vào nhóm...")
                             upload_kwargs.pop("reply_to_message_id", None)
                             try:
-                                await asyncio.wait_for(user.send_video(**upload_kwargs), timeout=upload_timeout)
+                                await asyncio.wait_for(uploader.send_video(**upload_kwargs), timeout=upload_timeout)
                             except asyncio.TimeoutError:
                                 raise TimeoutError(f"Upload video bị quá thời gian cho phép ({upload_timeout}s)")
                         else:
