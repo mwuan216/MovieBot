@@ -1,5 +1,5 @@
-name: moviebot_mobile
-description: "MovieBot Android App - Smart Movie Player & Telegram Movie Vault"
+name: mwplayer
+description: "MWPlayer - Smart Movie Player & Telegram Movie Vault"
 publish_to: "none"
 version: 1.0.0+1
 

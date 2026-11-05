@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
@@ -206,6 +207,28 @@ class _MovieCatalogueScreenState extends State<MovieCatalogueScreen> {
         ),
       ),
     );
+  }
+
+  void _playRandomMovie() {
+    if (_movies.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Kho phim đang trống hoặc chưa nạp được phim!'),
+          backgroundColor: Colors.redAccent,
+        ),
+      );
+      return;
+    }
+    final randomIndex = Random().nextInt(_movies.length);
+    final randomMovie = _movies[randomIndex];
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('🎲 Đang phát ngẫu nhiên: ${randomMovie.cleanTitle}'),
+        duration: const Duration(seconds: 2),
+        backgroundColor: const Color(0xFF1972D2),
+      ),
+    );
+    _openPlayer(randomIndex);
   }
 
   Future<void> _triggerServerSync() async {
@@ -469,6 +492,17 @@ class _MovieCatalogueScreenState extends State<MovieCatalogueScreen> {
           ],
         ),
       ),
+      floatingActionButton: _movies.isNotEmpty
+          ? FloatingActionButton.extended(
+              onPressed: _playRandomMovie,
+              backgroundColor: const Color(0xFF1972D2),
+              icon: const Icon(Icons.shuffle_rounded, color: Colors.white),
+              label: const Text(
+                'Phát ngẫu nhiên',
+                style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white),
+              ),
+            )
+          : null,
     );
   }
 
@@ -499,7 +533,7 @@ class _MovieCatalogueScreenState extends State<MovieCatalogueScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   const Text(
-                    'MovieBot Cinema',
+                    'MWPlayer',
                     style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: Colors.white),
                   ),
                   Text(
@@ -508,6 +542,11 @@ class _MovieCatalogueScreenState extends State<MovieCatalogueScreen> {
                   ),
                 ],
               ),
+            ),
+            IconButton(
+              icon: const Icon(Icons.shuffle_rounded, color: Color(0xFF38BDF8)),
+              tooltip: 'Phát ngẫu nhiên 1 phim',
+              onPressed: _playRandomMovie,
             ),
             IconButton(
               icon: const Icon(Icons.search_rounded, color: Colors.white),

@@ -442,7 +442,7 @@ class _SmartVideoPlayerScreenState extends State<SmartVideoPlayerScreen> {
                     const SizedBox(width: 10),
                     Expanded(
                       child: Text(
-                        'Kho phim MovieBot (${widget.playlist.length} video)',
+                        'Kho phim MWPlayer (${widget.playlist.length} video)',
                         style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold),
                       ),
                     ),
@@ -453,6 +453,27 @@ class _SmartVideoPlayerScreenState extends State<SmartVideoPlayerScreen> {
                   ],
                 ),
               ),
+              if (widget.playlist.length > 1)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
+                  child: SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: const Color(0xFF38BDF8),
+                        side: const BorderSide(color: Color(0xFF38BDF8)),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                        padding: const EdgeInsets.symmetric(vertical: 8),
+                      ),
+                      icon: const Icon(Icons.shuffle_rounded, size: 18),
+                      label: const Text('Phát ngẫu nhiên 1 phim khác'),
+                      onPressed: () {
+                        Navigator.of(ctx).pop();
+                        _playRandom();
+                      },
+                    ),
+                  ),
+                ),
               const Divider(color: Colors.white12, height: 1),
               Expanded(
                 child: ListView.separated(
@@ -533,6 +554,16 @@ class _SmartVideoPlayerScreenState extends State<SmartVideoPlayerScreen> {
       setState(() => _currentIndex--);
       _initController(_currentIndex);
     }
+  }
+
+  void _playRandom() {
+    if (widget.playlist.length <= 1) return;
+    int nextIdx;
+    do {
+      nextIdx = Random().nextInt(widget.playlist.length);
+    } while (nextIdx == _currentIndex && widget.playlist.length > 1);
+    setState(() => _currentIndex = nextIdx);
+    _initController(_currentIndex);
   }
 
   String _formatDuration(Duration d) {
@@ -882,6 +913,19 @@ class _SmartVideoPlayerScreenState extends State<SmartVideoPlayerScreen> {
           ),
           onPressed: _currentIndex < widget.playlist.length - 1 ? _playNext : null,
         ),
+        if (widget.playlist.length > 1) ...[
+          const SizedBox(width: 14),
+          // Phát ngẫu nhiên
+          IconButton(
+            iconSize: 30,
+            tooltip: 'Phát ngẫu nhiên',
+            icon: const Icon(
+              Icons.shuffle_rounded,
+              color: Color(0xFF38BDF8),
+            ),
+            onPressed: _playRandom,
+          ),
+        ],
       ],
     );
   }

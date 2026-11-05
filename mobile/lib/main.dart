@@ -20,18 +20,18 @@ void main() async {
   // Load cấu hình kết nối tới MovieBot Server
   final config = await ServerConfig.load();
 
-  runApp(MovieBotApp(config: config));
+  runApp(MWPlayerApp(config: config));
 }
 
-class MovieBotApp extends StatelessWidget {
+class MWPlayerApp extends StatelessWidget {
   final ServerConfig config;
 
-  const MovieBotApp({super.key, required this.config});
+  const MWPlayerApp({super.key, required this.config});
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'MovieBot Cinema',
+      title: 'MWPlayer',
       debugShowCheckedModeBanner: false,
       theme: GlassTheme.getDarkTheme(),
       themeMode: ThemeMode.dark,
