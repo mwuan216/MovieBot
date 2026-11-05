@@ -38,6 +38,7 @@ from modules.core import bot, user
 from modules.helpers import build_reply_keyboard, register_bot_commands
 from modules.jobs import queue_worker_loop
 from modules.antigravity import sync_gemini_creds, ensure_keyring_credential
+from modules.api_server import start_api_server
 
 # 3. Register message & callback handlers across all modules
 import modules.sync_forward
@@ -111,7 +112,8 @@ async def main():
     await user.start()
     await register_bot_commands(bot)
     asyncio.create_task(queue_worker_loop())
-    print("Dual-Engine Movie Vault is fully running (Max 2 Parallel Downloads + Sequential Upload)!")
+    asyncio.create_task(start_api_server())
+    print("Dual-Engine Movie Vault is fully running (Max 2 Parallel Downloads + Sequential Upload + Movie Streaming API)!")
     await send_startup_notification()
     await idle()
     await bot.stop()
