@@ -29,6 +29,7 @@ from modules.core import (
     CONTROL_CHATS,
     ALLOWED_GROUP_FILTER,
     MAX_CONCURRENT_DOWNLOADS,
+    get_max_concurrent_downloads,
     ACTIVE_JOBS,
     ALL_JOBS
 )
@@ -368,6 +369,9 @@ def generate_status_text(chat_id: int) -> str:
     active_desc = f" ({', '.join([f'Job #{j.job_id}' for j in active_list])})" if active_count else ""
 
     disk_safety_badge = "🟢 An toàn" if free_gb >= MIN_FREE_DISK_GB else "🟡 Cảnh báo đĩa thấp"
+    max_conc = get_max_concurrent_downloads()
+    conc_label = "Tuần tự" if max_conc == 1 else "Song song"
+    src_title = db.get_crawler_source().upper()
 
     return (
         "📊 <b>THỐNG KÊ TẢI & TÀI NGUYÊN VPS</b>\n"
@@ -378,10 +382,11 @@ def generate_status_text(chat_id: int) -> str:
         f"💻 <b>CPU Usage:</b> {cpu_str}\n"
         f"🧠 <b>RAM:</b> {ram_str}\n"
         f"💾 <b>Ổ cứng trống:</b> <code>{free_gb:.1f} GB</code> / <code>{total_gb:.1f} GB</code> [{disk_safety_badge}]\n"
-        f"⚡ <b>Đang tải song song:</b> <code>{active_count}/{MAX_CONCURRENT_DOWNLOADS} slot</code>{active_desc}\n"
+        f"⚙️ <b>Chế độ tải:</b> <code>{conc_label} ({active_count}/{max_conc} slot)</code>{active_desc}\n"
+        f"🌐 <b>Kho phim active:</b> <code>{src_title}</code>\n"
         f"⏳ <b>Trong hàng đợi:</b> <code>{queued_count} video</code>\n"
         "──────────────────────\n"
-        "🟢 <b>Dual-Engine tải song song ổn định 24/24</b>"
+        "🟢 <b>MovieBot Dual-Engine vận hành ổn định 24/24</b>"
     )
 
 @bot.on_message(ALLOWED_GROUP_FILTER & (filters.command("status") | filters.regex(r"^📊 Trạng thái$")))

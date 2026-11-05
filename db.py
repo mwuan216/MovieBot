@@ -209,6 +209,45 @@ def set_download_mode(mode: str):
     set_setting("download_mode", mode.strip().lower())
 
 
+def get_concurrency_limit() -> int:
+    """Lấy số lượng job tải đồng thời: 1 (tuần tự lần lượt) hoặc 2 (song song)"""
+    val = get_setting("concurrency_limit", "1")
+    try:
+        lim = int(val)
+        return max(1, min(lim, 4))
+    except Exception:
+        return 1
+
+
+def set_concurrency_limit(limit: int):
+    """Cài đặt số lượng job tải đồng thời"""
+    lim = max(1, min(int(limit), 4))
+    set_setting("concurrency_limit", str(lim))
+
+
+def toggle_concurrency_mode() -> int:
+    """Chuyển đổi nhanh giữa chế độ Tải tuần tự (1 job) và Song song (2 job)"""
+    curr = get_concurrency_limit()
+    new_val = 2 if curr == 1 else 1
+    set_concurrency_limit(new_val)
+    return new_val
+
+
+def get_crawler_source() -> str:
+    """Lấy nguồn phim hiện tại: 'phimapi' (KKPhim), 'vsmov', hoặc 'nguonc'"""
+    src = get_setting("crawler_source", "phimapi").lower().strip()
+    if src not in ("phimapi", "vsmov", "nguonc"):
+        return "phimapi"
+    return src
+
+
+def set_crawler_source(source: str):
+    """Cài đặt nguồn phim đang chọn"""
+    src = source.lower().strip()
+    if src in ("phimapi", "vsmov", "nguonc"):
+        set_setting("crawler_source", src)
+
+
 # ==========================================================
 # MOVIE VAULT CACHE CHO APP ANDROID STREAMING
 # ==========================================================

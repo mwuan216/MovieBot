@@ -42,7 +42,16 @@ user = Client(
 CONTROL_CHATS = [-1004495574377, config.CONTROL_GROUP_ID]
 ALLOWED_GROUP_FILTER = filters.chat(CONTROL_CHATS) & ~filters.bot
 
-# Cấu hình tải song song
+# Cấu hình tải đồng thời (Tuần tự 1 job hoặc Song song 2 jobs)
+DEFAULT_CONCURRENT_DOWNLOADS = 2
+
+def get_max_concurrent_downloads() -> int:
+    """Lấy số lượng job tải đồng thời được cấu hình trong database"""
+    try:
+        return db.get_concurrency_limit()
+    except Exception:
+        return DEFAULT_CONCURRENT_DOWNLOADS
+
 MAX_CONCURRENT_DOWNLOADS = 2
 UPLOAD_LOCK = asyncio.Lock()
 QUEUE_NOTIFY_EVENT = asyncio.Event()

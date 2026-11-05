@@ -30,6 +30,7 @@ from modules.core import (
     user,
     logger,
     MAX_CONCURRENT_DOWNLOADS,
+    get_max_concurrent_downloads,
     UPLOAD_LOCK,
     QUEUE_NOTIFY_EVENT,
     ACTIVE_JOBS,
@@ -296,24 +297,27 @@ async def enqueue_download_job(client: Client, message: Message, task: dict, sel
         dur_info = f" ({format_duration(seg_dur)})" if seg_dur > 0 else ""
         trim_info = f"\n✂️ Cắt phân đoạn{part_badge}: <code>{trim_start} -> {trim_end}</code>{dur_info}"
 
+    max_concurrent = get_max_concurrent_downloads()
     active_count = len([j for j in ACTIVE_JOBS.values() if not j.is_cancelled() and j.state != "COMPLETED"])
     queued_count = sum(1 for j in ALL_JOBS.values() if j.state == "QUEUED" and not j.is_cancelled())
 
     cancel_markup = get_job_cancel_markup(job_id)
 
-    if active_count < MAX_CONCURRENT_DOWNLOADS:
+    if active_count < max_concurrent:
+        slot_label = f" (Slot {active_count + 1}/{max_concurrent})" if max_concurrent > 1 else " (Tuần tự)"
         status_text = (
-            f"⚡ <b>[Job #{job_id}] Kích hoạt tải ngay (Slot {active_count + 1}/{MAX_CONCURRENT_DOWNLOADS})!</b>\n"
+            f"⚡ <b>[Job #{job_id}] Kích hoạt tải ngay{slot_label}!</b>\n"
             f"{media_icon} <b>{html.escape(page_title[:50])}</b>{part_badge}\n"
             f"{stream_icon} Luồng <b>[{idx + 1}]</b> với{q_label}{size_info}{trim_info}\n"
             f"👉 Bấm nút bên dưới để hủy ngay tác vụ này."
         )
     else:
+        wait_label = "⏳ Sẽ tự động tải ngay khi luồng hiện tại hoàn tất.\n" if max_concurrent == 1 else "⏳ Sẽ tự động tải ngay khi có 1 trong các luồng đang tải hoàn tất.\n"
         status_text = (
             f"📥 <b>[Job #{job_id}] Đã thêm vào hàng đợi!</b> (Vị trí chờ: <b>#{queued_count + 1}</b>)\n"
             f"{media_icon} <b>{html.escape(page_title[:50])}</b>{part_badge}\n"
             f"{stream_icon} Luồng <b>[{idx + 1}]</b> với{q_label}{size_info}{trim_info}\n"
-            f"⏳ Sẽ tự động tải ngay khi có 1 trong 2 luồng đang tải hoàn tất.\n"
+            f"{wait_label}"
             f"👉 Bấm nút bên dưới để hủy ngay tác vụ này."
         )
 
@@ -747,9 +751,10 @@ async def run_pipeline_job(job: DownloadJob):
 
 
 async def queue_worker_loop():
-    """Dispatcher điều phối tải song song tối đa 2 job cùng lúc kèm phanh an toàn đĩa"""
+    """Dispatcher điều phối tải phim: hỗ trợ linh hoạt cả Chế độ Tuần tự (1 job) và Song song (2 jobs)"""
     while True:
         try:
+            max_concurrent = get_max_concurrent_downloads()
             active_running = [
                 j for j in ACTIVE_JOBS.values()
                 if j.state in ("DOWNLOADING", "WAITING_UPLOAD", "UPLOADING") and not j.is_cancelled()
@@ -761,7 +766,7 @@ async def queue_worker_loop():
             ]
             queued_jobs.sort(key=lambda x: getattr(x, "created_at", 0))
 
-            if len(active_running) < MAX_CONCURRENT_DOWNLOADS and queued_jobs:
+            if len(active_running) < max_concurrent and queued_jobs:
                 total, used, free = shutil.disk_usage(config.BASE_DIR)
                 free_gb = free / (1024 ** 3)
 
@@ -781,9 +786,10 @@ async def queue_worker_loop():
                 job.download_started_at = time.time()
                 cancel_markup = get_job_cancel_markup(job.job_id)
                 slot_num = len(active_running) + 1
+                mode_tag = f"song song (Slot {slot_num}/{max_concurrent})" if max_concurrent > 1 else "tuần tự (1 job/lần)"
 
                 start_text = (
-                    f"🚀 <b>[Job #{job.job_id}] Bắt đầu tải song song (Slot {slot_num}/{MAX_CONCURRENT_DOWNLOADS})!</b>\n"
+                    f"🚀 <b>[Job #{job.job_id}] Bắt đầu tải {mode_tag}!</b>\n"
                     f"🎬 <b>{html.escape(job.page_title[:50])}</b>\n"
                     f"⏳ Đang kết nối server và lấy dữ liệu...\n"
                     f"👉 Bấm nút bên dưới để hủy ngay tác vụ này."

@@ -98,11 +98,14 @@ def build_reply_keyboard() -> ReplyKeyboardMarkup:
     """Bàn phím Reply Keyboard bổ trợ ở đáy màn hình"""
     mode = db.get_download_mode()
     mode_btn_text = "🎬 Mode: Phim" if mode == "movie" else "🎵 Mode: MP3"
+    conc_limit = db.get_concurrency_limit()
+    conc_btn_text = "🔄 Tải: Tuần tự" if conc_limit == 1 else "⚡ Tải: Song song"
     return ReplyKeyboardMarkup([
-        [KeyboardButton(mode_btn_text), KeyboardButton("📊 Trạng thái")],
-        [KeyboardButton("📋 Hàng đợi"), KeyboardButton("🛑 Hủy tất cả")],
-        [KeyboardButton("🎯 Nơi lưu"), KeyboardButton("🧹 Dọn rác")],
-        [KeyboardButton("🍪 Cookies"), KeyboardButton("❓ Trợ giúp")]
+        [KeyboardButton("🔍 Tìm phim"), KeyboardButton("🔥 Phim mới")],
+        [KeyboardButton(mode_btn_text), KeyboardButton(conc_btn_text)],
+        [KeyboardButton("📋 Hàng đợi"), KeyboardButton("📊 Trạng thái")],
+        [KeyboardButton("🛑 Hủy tất cả"), KeyboardButton("🧹 Dọn rác")],
+        [KeyboardButton("🎯 Nơi lưu"), KeyboardButton("❓ Trợ giúp")]
     ], resize_keyboard=True)
 
 
@@ -110,9 +113,23 @@ def build_inline_menu_markup() -> InlineKeyboardMarkup:
     """Menu Inline trực tiếp dưới tin nhắn - Bấm êm ái không gửi tin nhắn reply vào chat"""
     mode = db.get_download_mode()
     mode_btn_text = "🎬 Mode: Phim" if mode == "movie" else "🎵 Mode: MP3"
+    conc_limit = db.get_concurrency_limit()
+    conc_btn_text = "🔄 Tải: Tuần tự (1)" if conc_limit == 1 else "⚡ Tải: Song song (2)"
+    src = db.get_crawler_source()
+    src_labels = {"phimapi": "KKPhim", "vsmov": "VSMov", "nguonc": "NguonC"}
+    src_btn_text = f"🌐 Nguồn: {src_labels.get(src, 'KKPhim')}"
+
     return InlineKeyboardMarkup([
         [
+            InlineKeyboardButton("🔍 Tìm phim", callback_data="menu_find_hint"),
+            InlineKeyboardButton("🔥 Phim mới", callback_data="menu_latest_movies")
+        ],
+        [
             InlineKeyboardButton(mode_btn_text, callback_data="menu_switch_mode"),
+            InlineKeyboardButton(conc_btn_text, callback_data="menu_toggle_conc")
+        ],
+        [
+            InlineKeyboardButton(src_btn_text, callback_data="menu_switch_src"),
             InlineKeyboardButton("📊 Trạng thái", callback_data="menu_status")
         ],
         [
@@ -145,8 +162,10 @@ async def register_bot_commands(client: Client, scope_type: str = "default") -> 
     )
     commands = [
         BotCommand("menu", "🎬 Mở menu điều khiển & trợ giúp"),
-        BotCommand("find", "🔍 Tìm & tải phim từ kho phim 30.000 phim"),
+        BotCommand("find", "🔍 Tìm & tải phim từ kho phim (KKPhim, VSMov, NguonC)"),
         BotCommand("phimmoi", "🔥 Xem top phim mới cập nhật hôm nay"),
+        BotCommand("concurrency", "⚡/🔄 Đổi chế độ: Tải tuần tự (1 job) hoặc Song song (2 job)"),
+        BotCommand("source_movie", "🌐 Đổi kho phim (PhimAPI, VSMov, NguonC)"),
         BotCommand("mode", "🔄 Đổi chế độ: Tải Phim hoặc Tải MP3"),
         BotCommand("queue", "📋 Xem tiến trình tải & hàng đợi"),
         BotCommand("cut", "✂️ Cắt đoạn video/audio (vd: /cut 10:00 25:00)"),
