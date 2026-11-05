@@ -120,7 +120,7 @@ HELP_TEXT = (
     "🧹 <code>/clean</code> — Dọn file tạm\n"
     "📜 <code>/log [số_dòng|file]</code> — Xem trực tiếp hoặc tải 500 dòng log gần nhất\n"
     "⚙️ <code>/source</code> — Quản lý Referer chống chặn\n"
-    "🔄 <code>/sync_vid &lt;link|id|@kênh&gt; [số_lượng]</code> — Forward phim từ Kênh/Group (kể cả kênh cấm chat) ➔ Topic Movie\n"
+    "🔄 <code>/sync &lt;link|id|@kênh&gt; [từ_khóa] [&gt;15p] [số_lượng]</code> — Đồng bộ/copy phim từ Kênh/Group ➔ Topic Movie\n"
     "⌨️ <code>/set_commands [private|default]</code> — Đồng bộ menu lệnh (dùng <code>private</code> để nhóm không hiện @bot)\n"
     "🗑 <code>/del_commands</code> — Xóa danh sách menu lệnh nhanh khỏi Telegram\n"
     "🧠 <code>/anti &lt;prompt&gt;</code> — Ra lệnh cho Antigravity AI code trực tiếp trên VPS\n"

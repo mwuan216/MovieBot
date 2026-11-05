@@ -5,6 +5,7 @@ Handles:
 2. /reup, /sync_reup (Re-Upload Độc Quyền - Download & upload fresh video files)
 """
 import os
+import re
 import html
 import time
 import asyncio
@@ -45,21 +46,28 @@ SYNC_TASK_STATE = {
 
 def extract_sync_params(message: Message):
     """
-    Phân tích tham số cho lệnh /sync_vid /reup /sync_channel kèm Bộ lọc (Filter) & Chế độ (copy / reup):
+    Phân tích tham số cho lệnh /sync /reup /sync_channel kèm Bộ lọc (Filter) & Chế độ (copy / reup):
     Hỗ trợ:
       - Nguồn: @username, link t.me/..., chat_id, hoặc reply tin nhắn
       - Scope: 'channel' (mặc định), 'comments' (cmt/comment/group/bl), 'all' (kênh + bình luận)
       - Filter thời lượng: >15p, <60p, 15p-45p...
-      - Filter tag: #hanhdong, kw:marvel...
-      - Filter dung lượng: >100mb, <2gb...
+      - Filter từ khóa: naruto, "người nhện", contain:vietsub, kw:marvel, #hanhdong...
+      - Filter dung lượng: >100mb, <2gb, size:>500m...
       - Limit: 30, limit:50...
       - Mode: copy hoặc reup
     Trả về: (source_target, limit, sync_filter, is_cancel, show_help, sync_mode, target_scope)
     """
     text = (message.text or "").strip()
-    parts = text.split()
 
-    if len(parts) >= 2 and parts[1].lower() in ["cancel", "stop", "huy", "dung"]:
+    # Tách token thông minh, giữ nguyên chuỗi trong ngoặc kép "..." hoặc '...' hoặc “...”
+    pattern = r'(\w+:(?:"[^"]*"|\'[^\']*\'|“[^”]*”|[^\s]+))|"([^"]*)"|\'([^\']*)\'|“([^”]*)”|(\S+)'
+    tokens = []
+    for m in re.finditer(pattern, text):
+        v = m.group(1) or m.group(2) or m.group(3) or m.group(4) or m.group(5)
+        if v:
+            tokens.append(v.strip())
+
+    if len(tokens) >= 2 and tokens[1].lower() in ["cancel", "stop", "huy", "dung"]:
         return None, None, None, True, False, "copy", "channel"
 
     source_target = None
@@ -69,7 +77,7 @@ def extract_sync_params(message: Message):
     target_scope = "channel"
 
     # Nhận diện chế độ qua tên lệnh gọi
-    cmd_token = parts[0].lstrip("/.!").split("@")[0].lower() if parts else ""
+    cmd_token = tokens[0].lstrip("/.!").split("@")[0].lower() if tokens else ""
     if cmd_token in ["reup", "sync_reup"]:
         sync_mode = "reup"
 
@@ -80,37 +88,38 @@ def extract_sync_params(message: Message):
         elif reply_msg.forward_from:
             source_target = reply_msg.forward_from.id
 
-    tokens = parts[1:]
-    for token in tokens:
-        token_str = token.strip()
-        if not token_str:
+    for token_str in tokens[1:]:
+        token_clean = token_str.strip()
+        if not token_clean:
             continue
 
-        if token_str.lower() in ["reup", "mode:reup", "upload"]:
+        token_lower = token_clean.lower()
+
+        if token_lower in ["reup", "mode:reup", "upload"]:
             sync_mode = "reup"
             continue
-        elif token_str.lower() in ["copy", "mode:copy", "forward"]:
+        elif token_lower in ["copy", "mode:copy", "forward"]:
             sync_mode = "copy"
             continue
 
-        if token_str.lower() in ["cmt", "comment", "comments", "bl", "binhluan", "group", "discuss", "thaoluan"]:
+        if token_lower in ["cmt", "comment", "comments", "bl", "binhluan", "group", "discuss", "thaoluan"]:
             target_scope = "comments"
             continue
-        elif token_str.lower() in ["all", "both", "tatca", "tat_ca"]:
+        elif token_lower in ["all", "both", "tatca", "tat_ca"]:
             target_scope = "all"
             continue
 
-        if token_str.lower().startswith("limit:"):
-            v = token_str[6:].strip()
+        if token_lower.startswith("limit:"):
+            v = token_clean[6:].strip().strip('"\'“”')
             if v.isdigit():
                 limit = int(v)
                 continue
-        elif token_str.isdigit() and int(token_str) < 100000:
+        elif token_clean.isdigit() and int(token_clean) < 100000:
             if limit is None:
-                limit = int(token_str)
+                limit = int(token_clean)
                 continue
 
-        t_res = parse_time_filter(token_str)
+        t_res = parse_time_filter(token_clean)
         if t_res:
             min_s, max_s = t_res
             if min_s is not None:
@@ -119,7 +128,7 @@ def extract_sync_params(message: Message):
                 sync_filter.max_duration = max_s
             continue
 
-        s_res = parse_size_filter(token_str)
+        s_res = parse_size_filter(token_clean)
         if s_res:
             min_b, max_b = s_res
             if min_b is not None:
@@ -128,20 +137,32 @@ def extract_sync_params(message: Message):
                 sync_filter.max_size = max_b
             continue
 
-        tag_res = parse_tag_filter(token_str)
-        if tag_res:
-            sync_filter.tags.extend(tag_res)
-            continue
-
+        # Nhận diện kênh/group nguồn
         if not source_target:
             if (
-                token_str.startswith(("@", "-100", "-")) or
-                "t.me/" in token_str or
-                "telegram.me/" in token_str or
-                token_str.lower() in ["me", "saved", "saved_messages"]
+                token_clean.startswith(("@", "-100", "-")) or
+                "t.me/" in token_clean or
+                "telegram.me/" in token_clean or
+                token_lower in ["me", "saved", "saved_messages"]
             ):
-                source_target = parse_tg_chat_identifier(token_str)
+                source_target = parse_tg_chat_identifier(token_clean)
                 continue
+
+        # Nhận diện tag/keyword có tiền tố (kw:, contain:, tag:, find:...)
+        tag_res = parse_tag_filter(token_clean)
+        if tag_res:
+            sync_filter.keywords.extend(tag_res)
+            continue
+
+        # Nhận diện hashtag (#hanhdong)
+        if token_clean.startswith("#") and len(token_clean) > 1:
+            sync_filter.keywords.append(token_clean)
+            continue
+
+        # Mặc định: Từ khóa tìm kiếm tự do trong caption / text / tên file (contain match)
+        val = token_clean.strip('"\'“”')
+        if val:
+            sync_filter.keywords.append(val)
 
     if not source_target:
         if message.chat.type in [ChatType.GROUP, ChatType.SUPERGROUP, ChatType.CHANNEL]:
@@ -152,36 +173,38 @@ def extract_sync_params(message: Message):
     return source_target, limit, sync_filter, False, False, sync_mode, target_scope
 
 
-SYNC_VID_HELP_TEXT = (
-    "📖 <b>HƯỚNG DẪN ĐỒNG BỘ & SỞ HỮU PHIM VỀ TOPIC MOVIE:</b>\n"
+SYNC_HELP_TEXT = (
+    "📖 <b>HƯỚNG DẪN ĐỒNG BỘ PHIM VỀ TOPIC MOVIE:</b>\n"
     "──────────────────────\n"
     "Hỗ trợ sao chép sạch chính chủ (bỏ nhãn Forward) hoặc Re-Upload độc quyền từ Kênh/Group về Topic Movie!\n\n"
     "⚡ <b>Chế độ 1: COPY SIÊU TỐC (Mặc định - Khuyên dùng)</b>\n"
     "• Xóa sạch nhãn 'Đã chuyển tiếp từ', hiển thị 100% do bạn gửi.\n"
     "• Cực nhanh: 1.000 video chỉ mất ~2 phút, 0 MB ổ cứng VPS!\n"
-    "• Cú pháp: <code>/sync_vid @ten_kenh &gt;15p</code>\n\n"
+    "• Cú pháp: <code>/sync @ten_kenh &gt;15p</code>\n\n"
     "💾 <b>Chế độ 2: RE-UPLOAD ĐỘC QUYỀN (Tải về VPS ➔ Upload mới)</b>\n"
     "• Tải file về và đăng lại mới hoàn toàn, vượt qua các kênh Chống Copy.\n"
-    "• Cú pháp: <code>/reup @ten_kenh 10</code> hoặc <code>/sync_vid @ten_kenh reup &gt;30p 10</code>\n\n"
+    "• Cú pháp: <code>/reup @ten_kenh 10</code> hoặc <code>/sync @ten_kenh reup &gt;30p 10</code>\n\n"
     "👉 <b>Cách dùng nhanh:</b>\n"
     "1. <b>Reply (Trả lời)</b> 1 tin nhắn đã forward từ kênh đích:\n"
-    "   • <code>/sync_vid &gt;15p</code> <i>(Copy sạch phim dài trên 15 phút)</i>\n"
-    "   • <code>/sync_vid #hanhdong 20</code> <i>(Lấy 20 phim tag #hanhdong)</i>\n"
+    "   • <code>/sync &gt;15p</code> <i>(Copy sạch phim dài trên 15 phút)</i>\n"
+    "   • <code>/sync vietsub 20</code> <i>(Lấy 20 phim chứa từ khóa 'vietsub')</i>\n"
+    "   • <code>/sync \"người nhện\" &gt;30p</code> <i>(Lọc phim chứa cụm từ 'người nhện')</i>\n"
     "   • <code>/reup 10</code> <i>(Tải và reup mới hoàn toàn 10 phim)</i>\n"
     "2. <b>Gõ trực tiếp Link hoặc Username kèm Bộ lọc:</b>\n"
-    "   • <code>/sync_vid @ten_kenh &gt;15p #vietsub 30</code>\n"
+    "   • <code>/sync @ten_kenh vietsub &gt;15p 30</code>\n"
     "   • <code>/reup @ten_kenh &gt;20m 10</code>\n"
     "   • <code>/reup @ten_kenh cmt &gt;10p 10</code> <i>(Quét kho phim trong Nhóm bình luận / Thảo luận liên kết)</i>\n"
     "   • <code>/reup @ten_kenh all &gt;10p 10</code> <i>(Quét cả Kênh chính + Nhóm bình luận)</i>\n"
-    "   • <code>/sync_vid https://t.me/c/1234567890/100</code>\n\n"
+    "   • <code>/sync https://t.me/c/1234567890/100</code>\n\n"
     "🎯 <b>Các loại bộ lọc:</b>\n"
+    "• 🔍 <b>Từ khóa (Contains):</b> <code>vietsub</code>, <code>\"người nhện\"</code>, <code>contain:marvel</code>, <code>#hanhdong</code>\n"
     "• ⏱ <b>Thời lượng:</b> <code>&gt;15p</code>, <code>&gt;1h</code>, <code>&lt;60p</code>, <code>15p-45p</code>\n"
     "• 💬 <b>Phạm vi:</b> <code>cmt</code> <i>(quét bình luận/thảo luận)</i>, <code>all</code> <i>(kênh + bình luận)</i>\n"
-    "• 🏷 <b>Tag/Keyword:</b> <code>#hanhdong</code>, <code>tag:netflix</code>, <code>kw:marvel</code>\n"
     "• 📦 <b>Dung lượng:</b> <code>&gt;100mb</code>, <code>&lt;2gb</code>, <code>size:&gt;500m</code>\n"
     "• 🔢 <b>Giới hạn số lượng:</b> <code>30</code> hoặc <code>limit:30</code>\n"
-    "🛑 <i>Dừng tiến trình bất kỳ lúc nào: <code>/sync_vid cancel</code></i>\n"
+    "🛑 <i>Dừng tiến trình bất kỳ lúc nào: <code>/sync cancel</code></i>\n"
 )
+SYNC_VID_HELP_TEXT = SYNC_HELP_TEXT
 
 
 async def execute_sync_video_process(responder_client: Client, message: Message, fallback_chat_id: int | str = None):
@@ -205,7 +228,7 @@ async def execute_sync_video_process(responder_client: Client, message: Message,
         return
 
     if SYNC_TASK_STATE["is_running"]:
-        await message.reply_text("⚠️ Đang có một tiến trình đồng bộ đang chạy dở! Gõ <code>/sync_vid cancel</code> để dừng.")
+        await message.reply_text("⚠️ Đang có một tiến trình đồng bộ đang chạy dở! Gõ <code>/sync cancel</code> để dừng.")
         return
 
     topics = db.get_topic_destinations()
@@ -360,7 +383,7 @@ async def execute_sync_video_process(responder_client: Client, message: Message,
                 if linked_chat and target_scope == "channel":
                     linked_hint = (
                         f"\n\n💡 <b>Mẹo phát hiện:</b> Kênh này có Nhóm thảo luận / Khu bình luận liên kết: <b>{html.escape(linked_chat.title or '')}</b>.\n"
-                        f"👉 Thử dùng lệnh: <code>/{'reup' if sync_mode == 'reup' else 'sync_vid'} {source_target} cmt ...</code> để quét kho phim trong phần bình luận!"
+                        f"👉 Thử dùng lệnh: <code>/{'reup' if sync_mode == 'reup' else 'sync'} {source_target} cmt ...</code> để quét kho phim trong phần bình luận!"
                     )
                 await status_msg.edit_text(
                     f"ℹ️ Không tìm thấy video/phim nào{empty_reason} trong <b>{html.escape(source_title)}</b> (Đã duyệt {scanned_count} tin nhắn)!{linked_hint}"
@@ -491,7 +514,7 @@ async def execute_sync_video_process(responder_client: Client, message: Message,
                         f"❌ <b>BỊ CHẶN BỞI TELEGRAM (RESTRICTED CONTENT)</b>\n"
                         f"──────────────────────\n"
                         f"📍 <b>Nguồn:</b> <b>{html.escape(source_title)}</b>\n"
-                        f"⚠️ Nguồn này đã bật <b>Chống sao chép (Restrict Saving Content)</b> nên không thể dùng <code>/sync_vid</code> (Copy Siêu Tốc)!\n\n"
+                        f"⚠️ Nguồn này đã bật <b>Chống sao chép (Restrict Saving Content)</b> nên không thể dùng <code>/sync</code> (Copy Siêu Tốc)!\n\n"
                         f"💡 <b>Giải pháp tối ưu:</b> Hãy dùng lệnh <b><code>/reup</code></b>:\n"
                         f"👉 <code>/reup {source_target} {target_scope if target_scope != 'channel' else ''} ...</code>\n"
                         f"<i>(Hệ thống sẽ tải file gốc về VPS và Re-Upload mới hoàn toàn, vượt 100% cơ chế chống copy của Telegram!)</i>"
@@ -613,7 +636,7 @@ async def execute_sync_video_process(responder_client: Client, message: Message,
             if linked_chat and target_scope == "channel":
                 linked_tip = (
                     f"\n\n💬 <b>Gợi ý thêm:</b> Kênh này có Nhóm thảo luận liên kết <b>{html.escape(linked_chat.title or '')}</b> (chứa bình luận & kho phim phụ).\n"
-                    f"👉 Để đồng bộ kho phim trong bình luận, dùng: <code>/{'reup' if sync_mode=='reup' else 'sync_vid'} {source_target} cmt ...</code>"
+                    f"👉 Để đồng bộ kho phim trong bình luận, dùng: <code>/{'reup' if sync_mode=='reup' else 'sync'} {source_target} cmt ...</code>"
                 )
 
             await status_msg.edit_text(
@@ -637,7 +660,7 @@ async def execute_sync_video_process(responder_client: Client, message: Message,
 
 
 SYNC_COMMAND_NAMES = [
-    "sync_vid", "sync_video", "sync_channel", "forward_channel", 
+    "sync", "sync_vid", "sync_video", "sync_channel", "forward_channel", 
     "clone_channel", "sync_saved", "forward_saved", "sync_movie",
     "sync_reup", "reup"
 ]

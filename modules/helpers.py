@@ -175,7 +175,7 @@ async def register_bot_commands(client: Client, scope_type: str = "default") -> 
         BotCommand("cookies", "🍪 Quản lý kho Cookie Vault"),
         BotCommand("clean", "🧹 Dọn file tạm & zombie process"),
         BotCommand("cancel_all", "🛑 Hủy toàn bộ hàng đợi tải"),
-        BotCommand("sync_vid", "⚡ Copy sạch video từ kênh/nhóm (chính chủ, 0s)"),
+        BotCommand("sync", "⚡ Copy sạch video từ kênh/nhóm (chính chủ, 0s)"),
         BotCommand("reup", "💾 Tải & Re-Upload video mới độc quyền"),
         BotCommand("clean_source", "🧹 Tẩy nhãn forward cho video cũ trong topic"),
         BotCommand("source", "⚙️ Quản lý nguồn Referer chống 403"),

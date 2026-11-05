@@ -102,6 +102,52 @@ def message_matches_tags(msg: Message, tags: list[str]) -> bool:
     return False
 
 
+def message_matches_keywords(msg: Message, keywords: list[str]) -> bool:
+    """
+    Kiểm tra tin nhắn có chứa các từ khóa yêu cầu không (contain match).
+    Hỗ trợ tìm kiếm không phân biệt hoa thường trong:
+      - msg.caption (phụ đề / mô tả bài đăng)
+      - msg.text (văn bản tin nhắn)
+      - msg.video.file_name (tên file video)
+      - msg.document.file_name (tên file document)
+    Không bắt buộc phải có dấu thăng (#) - tìm kiếm chuỗi con (contains).
+    """
+    if not keywords:
+        return True
+
+    parts = []
+    if msg.caption:
+        parts.append(msg.caption)
+    if msg.text:
+        parts.append(msg.text)
+    if msg.document and getattr(msg.document, "file_name", None):
+        parts.append(msg.document.file_name)
+    if msg.video and getattr(msg.video, "file_name", None):
+        parts.append(msg.video.file_name)
+
+    full_text = " ".join(parts).lower()
+    if not full_text:
+        return False
+
+    for kw in keywords:
+        clean_kw = kw.lower().strip()
+        if not clean_kw:
+            continue
+
+        # Nếu có dấu phẩy: logic OR (vd: 'vietsub,thuyetminh')
+        if "," in clean_kw:
+            sub_kws = [k.strip() for k in clean_kw.split(",") if k.strip()]
+            if not any((k in full_text or k.lstrip("#") in full_text) for k in sub_kws):
+                return False
+        else:
+            clean_no_hash = clean_kw.lstrip("#")
+            clean_with_hash = f"#{clean_no_hash}"
+            if clean_kw not in full_text and clean_no_hash not in full_text and clean_with_hash not in full_text:
+                return False
+
+    return True
+
+
 def extract_tags_only_caption(raw_text: str) -> str:
     """
     Trích xuất chỉ giữ lại các tag / hashtag từ caption của tin nhắn gốc.
@@ -218,15 +264,16 @@ def parse_size_filter(arg: str):
 
 def parse_tag_filter(arg: str) -> list[str] | None:
     """
-    Phân tích chuỗi filter tag:
-    #hanhdong, tag:netflix, tags:kinhdi,hanhdong, kw:avatar...
+    Phân tích chuỗi filter tag / từ khóa:
+    #hanhdong, tag:netflix, tags:kinhdi,hanhdong, kw:avatar, contain:vietsub, key:1080p...
     """
     arg = arg.strip()
     if arg.startswith("#") and len(arg) > 1:
         return [arg]
-    if arg.lower().startswith(("tag:", "tags:", "kw:", "find:", "key:")):
-        val = arg.split(":", 1)[1].strip()
-        tags = [t.strip() for t in val.split(",") if t.strip()]
+    prefixes = ("tag:", "tags:", "kw:", "find:", "key:", "contain:", "contains:", "word:", "text:", "msg:")
+    if arg.lower().startswith(prefixes):
+        val = arg.split(":", 1)[1].strip().strip('"\'“”')
+        tags = [t.strip().strip('"\'“”') for t in val.split(",") if t.strip().strip('"\'“”')]
         return tags if tags else None
     return None
 
@@ -269,6 +316,7 @@ class SyncFilter:
         self.min_duration: int = 0
         self.max_duration: int = 0
         self.tags: list[str] = []
+        self.keywords: list[str] = []
         self.min_size: int = 0
         self.max_size: int = 0
 
@@ -277,6 +325,7 @@ class SyncFilter:
             self.min_duration == 0 and
             self.max_duration == 0 and
             not self.tags and
+            not self.keywords and
             self.min_size == 0 and
             self.max_size == 0
         )
@@ -304,6 +353,10 @@ class SyncFilter:
             if not message_matches_tags(msg, self.tags):
                 return False
 
+        if self.keywords:
+            if not message_matches_keywords(msg, self.keywords):
+                return False
+
         return True
 
     def get_summary(self) -> str:
@@ -318,7 +371,16 @@ class SyncFilter:
             items.append(f"📦 Dung lượng ≥ <b>{self.min_size // (1024*1024)}MB</b>")
         if self.max_size > 0:
             items.append(f"📦 Dung lượng ≤ <b>{self.max_size // (1024*1024)}MB</b>")
+
+        all_kw = []
+        if self.keywords:
+            all_kw.extend(self.keywords)
         if self.tags:
-            tag_str = ", ".join(f"<code>{t}</code>" for t in self.tags)
-            items.append(f"🏷 Tag/Từ khóa: {tag_str}")
+            for t in self.tags:
+                if t not in all_kw:
+                    all_kw.append(t)
+        if all_kw:
+            kw_str = ", ".join(f"<code>{k}</code>" for k in all_kw)
+            items.append(f"🔍 Từ khóa: {kw_str}")
+
         return " | ".join(items) if items else "Không lọc (Lấy tất cả)"
