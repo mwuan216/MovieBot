@@ -735,8 +735,24 @@ def download_stream(stream_url: str, referer_url: str, origin_url: str = "", coo
     if is_audio_only:
         format_selector = "bestaudio/best"
     else:
-        clean_q = quality.lower().replace("p", "").strip() if quality else None
-        if clean_q and clean_q != "best":
+        clean_q = str(quality).lower().replace("p", "").strip() if quality else None
+        if clean_q:
+            if clean_q in ("4k", "2160", "uhd"):
+                clean_q = "2160"
+            elif clean_q in ("2k", "1440", "qhd"):
+                clean_q = "1440"
+            elif clean_q in ("fhd", "1080", "fullhd"):
+                clean_q = "1080"
+            elif clean_q in ("hd", "720"):
+                clean_q = "720"
+            elif clean_q in ("sd", "480"):
+                clean_q = "480"
+            elif clean_q in ("360", "240"):
+                clean_q = clean_q
+            elif not clean_q.isdigit():
+                clean_q = None
+
+        if clean_q and clean_q.isdigit():
             format_selector = (
                 f"bestvideo[height<={clean_q}][vcodec^=avc1]+bestaudio[acodec^=mp4a]/"
                 f"bestvideo[height<={clean_q}][ext=mp4]+bestaudio[ext=m4a]/"

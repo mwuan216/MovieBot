@@ -9,6 +9,26 @@ from modules.jobs import enqueue_download_job
 from modules.crawler import crawler
 
 
+def normalize_quality(raw_q: str) -> str:
+    """Chuẩn hóa chuỗi chất lượng từ API thành số độ phân giải pixel chuẩn (1080, 720...)"""
+    if not raw_q:
+        return "1080"
+    q = str(raw_q).lower().strip()
+    if "4k" in q or "2160" in q:
+        return "2160"
+    if "2k" in q or "1440" in q:
+        return "1440"
+    if "fhd" in q or "1080" in q:
+        return "1080"
+    if "hd" in q or "720" in q:
+        return "720"
+    if "480" in q or "sd" in q:
+        return "480"
+    if "360" in q:
+        return "360"
+    return "1080"
+
+
 @bot.on_message((filters.command(["find", "phim", "timkiem"]) & (ALLOWED_GROUP_FILTER | filters.private)))
 async def cmd_find_movie(client: Client, message: Message):
     """Tìm kiếm phim từ kho phim mở KKPhim (phimapi.com)"""
@@ -178,7 +198,7 @@ async def cb_download_episode(client: Client, callback_query: CallbackQuery):
         movie_name = movie.get("name") or slug
         ep_name = ep_info.get("ep_name", "Tập 01")
         lang = movie.get("lang", "Vietsub")
-        quality = movie.get("quality", "FHD")
+        quality = normalize_quality(movie.get("quality", "1080"))
 
         clean_title = f"{movie_name} - {ep_name}"
         if lang:
@@ -213,7 +233,7 @@ async def cb_download_episode(client: Client, callback_query: CallbackQuery):
         confirm_text = (
             f"✅ <b>Đã thêm vào hàng đợi tải kho phim!</b>\n"
             f"🎬 <b>Phim:</b> {html.escape(clean_title)}\n"
-            f"📡 <b>Chất lượng:</b> {quality} | {lang}\n"
+            f"📡 <b>Chất lượng:</b> {quality}p | {lang}\n"
             f"🚀 <i>MovieBot sẽ tự động tải luồng m3u8 và đăng vào Topic Movie 317!</i>"
         )
         await callback_query.message.reply_text(confirm_text)
@@ -242,7 +262,7 @@ async def cb_download_all_episodes(client: Client, callback_query: CallbackQuery
 
         server_data = episodes[server_idx].get("server_data", [])
         movie_name = movie.get("name") or slug
-        quality = movie.get("quality", "FHD")
+        quality = normalize_quality(movie.get("quality", "1080"))
         poster_url = movie.get("thumb_url") or movie.get("poster_url")
 
         added_count = 0
@@ -266,6 +286,7 @@ async def cb_download_all_episodes(client: Client, callback_query: CallbackQuery
                 "thumbnail": poster_url,
             }
 
+            # silent=True để tránh gửi hàng chục tin nhắn gây Telegram FloodWait
             await enqueue_download_job(
                 client=client,
                 message=callback_query.message,
@@ -273,14 +294,16 @@ async def cb_download_all_episodes(client: Client, callback_query: CallbackQuery
                 selected=selected,
                 idx=0,
                 quality=quality,
-                reuse_message=False
+                reuse_message=False,
+                silent=True
             )
             added_count += 1
-            await asyncio.sleep(0.3)
+            await asyncio.sleep(0.05)
 
         await callback_query.message.reply_text(
-            f"✅ <b>Đã thêm {added_count} tập của phim '{html.escape(movie_name)}' vào hàng đợi MovieBot!</b>\n"
-            f"⚡ Các tập sẽ được tải và đăng tuần tự vào Topic Movie 317."
+            f"✅ <b>Đã thêm thành công {added_count} tập phim '{html.escape(movie_name)}' ({quality}p) vào hàng đợi!</b>\n"
+            f"⚡ Các tập sẽ được tải song song và lần lượt upload vào Topic Movie 317.\n"
+            f"📋 Dùng lệnh <code>/queue</code> để xem tiến trình tải."
         )
     except Exception as e:
         await callback_query.message.reply_text(f"⚠️ Lỗi: {e}")

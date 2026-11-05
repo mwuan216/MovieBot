@@ -252,10 +252,11 @@ async def enqueue_download_job(client: Client, message: Message, task: dict, sel
                                quality: str = None, is_audio_only: bool = False,
                                trim_start: str = None, trim_end: str = None,
                                reuse_message: bool = False,
-                               part_index: int = 1, total_parts: int = 1):
+                               part_index: int = 1, total_parts: int = 1,
+                               silent: bool = False):
     """Tạo DownloadJob và đưa vào hàng đợi song song thông minh"""
     global JOB_COUNTER
-    chat_id = message.chat.id
+    chat_id = message.chat.id if message else config.CONTROL_GROUP_ID
     JOB_COUNTER += 1
     job_id = JOB_COUNTER
 
@@ -334,34 +335,35 @@ async def enqueue_download_job(client: Client, message: Message, task: dict, sel
     ALL_JOBS[job_id] = job
 
     status_msg = None
-    if reuse_message and message:
-        try:
-            await message.edit_text(status_text, reply_markup=cancel_markup)
-            status_msg = message
-        except errors.FloodWait as fw:
-            await asyncio.sleep(fw.value + 1)
+    if not silent and message:
+        if reuse_message:
             try:
                 await message.edit_text(status_text, reply_markup=cancel_markup)
                 status_msg = message
+            except errors.FloodWait as fw:
+                await asyncio.sleep(fw.value + 1)
+                try:
+                    await message.edit_text(status_text, reply_markup=cancel_markup)
+                    status_msg = message
+                except Exception:
+                    pass
             except Exception:
                 pass
-        except Exception:
-            pass
 
-    if not status_msg and message:
-        try:
-            status_msg = await message.reply_text(status_text, reply_markup=cancel_markup)
-        except errors.FloodWait as fw:
-            await asyncio.sleep(fw.value + 1)
+        if not status_msg:
             try:
                 status_msg = await message.reply_text(status_text, reply_markup=cancel_markup)
-            except Exception:
-                pass
-        except Exception as e:
-            logger.warning(f"Không thể gửi tin nhắn trạng thái cho Job #{job_id}: {e}")
+            except errors.FloodWait as fw:
+                await asyncio.sleep(fw.value + 1)
+                try:
+                    status_msg = await message.reply_text(status_text, reply_markup=cancel_markup)
+                except Exception:
+                    pass
+            except Exception as e:
+                logger.warning(f"Không thể gửi tin nhắn trạng thái cho Job #{job_id}: {e}")
 
-    if getattr(message, "reply_to_message", None) and message.reply_to_message.id in SNIFFED_TASKS_BY_MSG:
-        asyncio.create_task(auto_delete_message(message.reply_to_message, delay_seconds=2))
+        if getattr(message, "reply_to_message", None) and message.reply_to_message.id in SNIFFED_TASKS_BY_MSG:
+            asyncio.create_task(auto_delete_message(message.reply_to_message, delay_seconds=2))
 
     job.status_msg = status_msg
     QUEUE_NOTIFY_EVENT.set()
