@@ -1,9 +1,11 @@
 import html
+import time
 import asyncio
+import logging
 from typing import List, Dict, Any
 from urllib.parse import quote, unquote
 
-from pyrogram import Client, filters
+from pyrogram import Client, filters, errors
 from pyrogram.types import (
     Message,
     CallbackQuery,
@@ -16,6 +18,30 @@ from modules.core import bot, ALLOWED_GROUP_FILTER, get_max_concurrent_downloads
 from modules.helpers import auto_delete_message, build_reply_keyboard, build_inline_menu_markup
 from modules.jobs import enqueue_download_job
 from modules.crawler import crawler, SOURCE_LABELS
+
+logger = logging.getLogger("MovieBot.Crawler")
+
+# Bộ nhớ đệm lưu danh sách phim trước đó để nút "Quay lại" phục hồi lại giao diện
+CRAWLER_BACK_CACHE: Dict[Any, Dict[str, Any]] = {}
+
+
+def save_crawler_back_state(chat_id: int, msg_id: int, text: str, markup: Any):
+    """Lưu lại trạng thái danh sách tìm kiếm/phim mới để nút Back quay lại đúng bước trước"""
+    now = time.time()
+    if len(CRAWLER_BACK_CACHE) > 200:
+        expired_keys = [k for k, v in CRAWLER_BACK_CACHE.items() if now - v.get("updated_at", 0) > 7200]
+        for k in expired_keys:
+            CRAWLER_BACK_CACHE.pop(k, None)
+        if len(CRAWLER_BACK_CACHE) > 200:
+            sorted_keys = sorted(CRAWLER_BACK_CACHE.keys(), key=lambda k: CRAWLER_BACK_CACHE[k].get("updated_at", 0))
+            for k in sorted_keys[:50]:
+                CRAWLER_BACK_CACHE.pop(k, None)
+
+    CRAWLER_BACK_CACHE[(chat_id, msg_id)] = {
+        "text": text,
+        "markup": markup,
+        "updated_at": now
+    }
 
 
 def normalize_quality(raw_q: str) -> str:
@@ -142,11 +168,46 @@ async def cmd_latest_movies(client: Client, message: Message):
 
 @bot.on_callback_query(filters.regex(r"^kp_lsrc:([a-z]+)"))
 async def cb_switch_latest_source(client: Client, callback_query: CallbackQuery):
-    """Chuyển đổi nguồn khi xem danh sách phim mới"""
+    """Chuyển đổi nguồn khi xem danh sách phim mới trực tiếp trên tin nhắn hiện tại"""
     new_src = callback_query.matches[0].group(1)
     db.set_crawler_source(new_src)
-    await callback_query.answer(f"🌐 Nguồn: {SOURCE_LABELS.get(new_src, new_src)}")
-    await cmd_latest_movies(client, callback_query.message)
+    src_title = SOURCE_LABELS.get(new_src, new_src.upper())
+    await callback_query.answer(f"🌐 Nguồn: {src_title}")
+
+    try:
+        items = await crawler.get_latest_movies(page=1, source=new_src)
+        if not items:
+            await callback_query.answer(f"❌ Chưa nạp được danh sách phim mới từ nguồn {src_title}.", show_alert=True)
+            return
+
+        buttons = []
+        src_row = []
+        for k, v in SOURCE_LABELS.items():
+            bullet = "🔘" if k == new_src else "⚪"
+            src_row.append(InlineKeyboardButton(f"{bullet} {v}", callback_data=f"kp_lsrc:{k}"))
+        buttons.append(src_row)
+
+        for item in items[:12]:
+            name = item.get("name") or "Phim"
+            year = item.get("year", "")
+            slug = item.get("slug", "")
+            label = f"🔥 {name} ({year})" if year else f"🔥 {name}"
+            buttons.append([InlineKeyboardButton(label[:45], callback_data=f"kp_v:{slug[:42]}:{new_src[:7]}:0")])
+
+        buttons.append([InlineKeyboardButton("❌ Đóng", callback_data="kp_close")])
+        markup = InlineKeyboardMarkup(buttons)
+
+        try:
+            await callback_query.message.edit_text(
+                f"🔥 <b>Top phim mới cập nhật hôm nay:</b>\n"
+                f"📡 <b>Nguồn:</b> {src_title}\n"
+                f"👇 <i>Chọn phim để xem danh sách tập và tải về kho Telegram:</i>",
+                reply_markup=markup
+            )
+        except errors.MessageNotModified:
+            pass
+    except Exception as e:
+        logger.error(f"Lỗi switch source phim mới: {e}")
 
 
 # ==========================================================
@@ -159,12 +220,19 @@ async def cb_view_movie(client: Client, callback_query: CallbackQuery):
     source = callback_query.matches[0].group(2)
     server_idx = int(callback_query.matches[0].group(3))
 
-    await callback_query.answer("Đang nạp thông tin phim...")
+    # Lưu lại danh sách phim trước đó nếu đang chuyển từ bảng danh sách sang chi tiết
+    if callback_query.message:
+        chat_id = callback_query.message.chat.id
+        msg_id = callback_query.message.id
+        curr_text = callback_query.message.text
+        if curr_text and "Chọn tập cần tải" not in curr_text and "📡 Server:" not in curr_text:
+            text_html = curr_text.html if hasattr(curr_text, "html") else str(curr_text)
+            save_crawler_back_state(chat_id, msg_id, text_html, callback_query.message.reply_markup)
 
     try:
         detail = await crawler.get_movie_detail(slug, source=source)
         if not detail:
-            await callback_query.message.reply_text("❌ Không thể lấy thông tin phim này từ nguồn đã chọn.")
+            await callback_query.answer("❌ Không thể lấy thông tin phim này từ nguồn đã chọn.", show_alert=True)
             return
 
         movie = detail.get("movie", {})
@@ -197,17 +265,19 @@ async def cb_view_movie(client: Client, callback_query: CallbackQuery):
             if server_idx >= len(episodes):
                 server_idx = 0
             server = episodes[server_idx]
-            server_name = server.get("server_name", "Vietsub")
+            server_raw = server.get("server_name", "Vietsub")
+            server_name = " ".join(str(server_raw).split()).strip() or "Vietsub"
             server_data = server.get("server_data", [])
             total_eps = len(server_data)
 
             # Nếu có nhiều server, thêm hàng nút chọn server
             if len(episodes) > 1:
                 srv_btns = []
-                for s_i, s_item in enumerate(episodes[:3]):
-                    s_title = s_item.get("server_name", f"Server #{s_i+1}")[:12]
+                for s_i, s_item in enumerate(episodes[:4]):
+                    s_raw = s_item.get("server_name", f"Server #{s_i+1}")
+                    s_clean = " ".join(str(s_raw).split()).strip() or f"Server #{s_i+1}"
                     badge = "🔘" if s_i == server_idx else "⚪"
-                    srv_btns.append(InlineKeyboardButton(f"{badge} {s_title}", callback_data=f"kp_v:{slug[:36]}:{source[:7]}:{s_i}"))
+                    srv_btns.append(InlineKeyboardButton(f"{badge} {s_clean[:14]}", callback_data=f"kp_v:{slug[:42]}:{source[:7]}:{s_i}"))
                 btn_rows.append(srv_btns)
 
             text_lines.append(f"📡 <i>Server:</i> <b>{html.escape(server_name)}</b> ({total_eps} tập)")
@@ -216,7 +286,7 @@ async def cb_view_movie(client: Client, callback_query: CallbackQuery):
             row = []
             for ep_idx, ep in enumerate(server_data):
                 ep_name = ep.get("name", f"Tập {ep_idx + 1}")
-                row.append(InlineKeyboardButton(f"📥 {ep_name[:12]}", callback_data=f"kp_d:{slug[:32]}:{source[:7]}:{server_idx}:{ep_idx}"))
+                row.append(InlineKeyboardButton(f"📥 {ep_name[:12]}", callback_data=f"kp_d:{slug[:36]}:{source[:7]}:{server_idx}:{ep_idx}"))
                 if len(row) == 3:
                     btn_rows.append(row)
                     row = []
@@ -226,22 +296,41 @@ async def cb_view_movie(client: Client, callback_query: CallbackQuery):
             # Nút tải toàn bộ: Tuần tự và Song song (nếu từ 2 tập trở lên)
             if total_eps > 1:
                 btn_rows.append([
-                    InlineKeyboardButton(f"🔄 Tải toàn bộ: Tuần tự ({total_eps} tập)", callback_data=f"kp_all:{slug[:30]}:{source[:7]}:{server_idx}:seq"),
-                    InlineKeyboardButton(f"⚡ Song song ({total_eps} tập)", callback_data=f"kp_all:{slug[:30]}:{source[:7]}:{server_idx}:par")
+                    InlineKeyboardButton(f"🔄 Tải toàn bộ: Tuần tự ({total_eps} tập)", callback_data=f"kp_all:{slug[:34]}:{source[:7]}:{server_idx}:seq"),
+                    InlineKeyboardButton(f"⚡ Song song ({total_eps} tập)", callback_data=f"kp_all:{slug[:34]}:{source[:7]}:{server_idx}:par")
                 ])
             elif total_eps == 1:
                 btn_rows.append([
-                    InlineKeyboardButton("📥 Tải phim (Full)", callback_data=f"kp_d:{slug[:32]}:{source[:7]}:{server_idx}:0")
+                    InlineKeyboardButton("📥 Tải phim (Full)", callback_data=f"kp_d:{slug[:36]}:{source[:7]}:{server_idx}:0")
                 ])
 
-        btn_rows.append([InlineKeyboardButton("🔙 Đóng", callback_data="kp_close")])
+        # Hàng nút điều hướng: Nút Quay lại chọn phim/nguồn và Nút Đóng
+        btn_rows.append([
+            InlineKeyboardButton("🔙 Quay lại chọn phim/nguồn", callback_data="kp_back"),
+            InlineKeyboardButton("❌ Đóng", callback_data="kp_close")
+        ])
 
-        await callback_query.message.edit_text(
-            "\n".join(text_lines),
-            reply_markup=InlineKeyboardMarkup(btn_rows)
-        )
+        try:
+            await callback_query.message.edit_text(
+                "\n".join(text_lines),
+                reply_markup=InlineKeyboardMarkup(btn_rows)
+            )
+            await callback_query.answer()
+        except errors.MessageNotModified:
+            await callback_query.answer("✅ Đang hiển thị bản này!")
+            return
+
+    except errors.MessageNotModified:
+        try:
+            await callback_query.answer("✅ Đang hiển thị bản này!")
+        except Exception:
+            pass
     except Exception as e:
-        await callback_query.message.reply_text(f"⚠️ Lỗi hiển thị phim: {e}")
+        logger.error(f"Lỗi hiển thị phim {slug}: {e}", exc_info=True)
+        try:
+            await callback_query.answer("⚠️ Lỗi hiển thị phim!", show_alert=True)
+        except Exception:
+            pass
 
 
 # ==========================================================
@@ -279,12 +368,25 @@ async def cb_download_episode(client: Client, callback_query: CallbackQuery):
         stream_url = stream_info["stream_url"]
         movie_name = movie.get("name") or slug
         ep_name = stream_info.get("ep_name", "Tập 01")
-        lang = movie.get("lang", "Vietsub")
         quality = normalize_quality(movie.get("quality", "1080"))
 
+        episodes = detail.get("episodes", [])
+        server_tag = ""
+        if episodes and server_idx < len(episodes):
+            s_name = " ".join(str(episodes[server_idx].get("server_name", "")).split()).strip()
+            if "Thuyết Minh" in s_name or "Thuyết minh" in s_name:
+                server_tag = "Thuyết Minh"
+            elif "Lồng Tiếng" in s_name or "Lồng tiếng" in s_name:
+                server_tag = "Lồng Tiếng"
+            elif "Vietsub" in s_name or "vietsub" in s_name:
+                server_tag = "Vietsub"
+            elif s_name:
+                server_tag = s_name
+
+        audio_tag = server_tag or movie.get("lang", "Vietsub")
         clean_title = f"{movie_name} - {ep_name}"
-        if lang:
-            clean_title = f"{clean_title} ({lang})"
+        if audio_tag:
+            clean_title = f"{clean_title} ({audio_tag})"
 
         referer = stream_info.get("referer", "https://phimapi.com/")
         poster_url = movie.get("thumb_url") or movie.get("poster_url")
@@ -356,10 +458,23 @@ async def cb_download_all_episodes(client: Client, callback_query: CallbackQuery
         if not episodes or server_idx >= len(episodes):
             return
 
-        server_data = episodes[server_idx].get("server_data", [])
+        server_obj = episodes[server_idx]
+        server_data = server_obj.get("server_data", [])
+        s_name = " ".join(str(server_obj.get("server_name", "")).split()).strip()
+        server_tag = ""
+        if "Thuyết Minh" in s_name or "Thuyết minh" in s_name:
+            server_tag = "Thuyết Minh"
+        elif "Lồng Tiếng" in s_name or "Lồng tiếng" in s_name:
+            server_tag = "Lồng Tiếng"
+        elif "Vietsub" in s_name or "vietsub" in s_name:
+            server_tag = "Vietsub"
+        elif s_name:
+            server_tag = s_name
+
         movie_name = movie.get("name") or slug
         quality = normalize_quality(movie.get("quality", "1080"))
         poster_url = movie.get("thumb_url") or movie.get("poster_url")
+        audio_tag = server_tag or movie.get("lang", "")
 
         added_count = 0
         skipped_count = 0
@@ -372,6 +487,8 @@ async def cb_download_all_episodes(client: Client, callback_query: CallbackQuery
 
             ep_name = stream_info.get("ep_name", f"Tập {ep_idx + 1}")
             clean_title = f"{movie_name} - {ep_name}"
+            if audio_tag:
+                clean_title = f"{clean_title} ({audio_tag})"
             stream_url = stream_info["stream_url"]
             referer = stream_info.get("referer", "https://phimapi.com/")
 
@@ -563,9 +680,39 @@ async def cb_menu_latest_movies(client: Client, callback_query: CallbackQuery):
     await cmd_latest_movies(client, callback_query.message)
 
 
+@bot.on_callback_query(filters.regex(r"^kp_back$"))
+async def cb_crawler_back(client: Client, callback_query: CallbackQuery):
+    """Quay lại danh sách chọn phim hoặc nguồn trước đó"""
+    chat_id = callback_query.message.chat.id
+    msg_id = callback_query.message.id
+    cache_key = (chat_id, msg_id)
+    cached = CRAWLER_BACK_CACHE.get(cache_key)
+
+    if cached and cached.get("text") and cached.get("markup"):
+        try:
+            await callback_query.message.edit_text(
+                cached["text"],
+                reply_markup=cached["markup"]
+            )
+            await callback_query.answer("🔙 Đã quay lại danh sách chọn phim")
+            return
+        except errors.MessageNotModified:
+            await callback_query.answer()
+            return
+        except Exception as e:
+            logger.warning(f"Lỗi khi khôi phục danh sách phim: {e}")
+            await callback_query.answer("⚠️ Không thể quay lại danh sách.", show_alert=True)
+            return
+
+    await callback_query.answer("⚠️ Danh sách trước đó đã hết hạn, vui lòng gõ /find để tìm lại!", show_alert=True)
+
+
 @bot.on_callback_query(filters.regex(r"^kp_close$"))
 async def cb_close_crawler(client: Client, callback_query: CallbackQuery):
-    """Đóng bảng tìm kiếm phim"""
+    """Đóng bảng tìm kiếm phim và giải phóng bộ nhớ đệm"""
+    chat_id = callback_query.message.chat.id
+    msg_id = callback_query.message.id
+    CRAWLER_BACK_CACHE.pop((chat_id, msg_id), None)
     await callback_query.answer()
     try:
         await callback_query.message.delete()
