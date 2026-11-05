@@ -97,13 +97,25 @@ class UploadTracker:
         self.last_bytes = 0
         self.cancel_check = cancel_check
         self.start_time = time.time()
+        self._is_updating = False
+
+    async def _safe_edit_background(self, text: str, markup):
+        try:
+            if self.message:
+                await self.message.edit_text(text, reply_markup=markup)
+        except errors.FloodWait as fw:
+            self.last_update = time.time() + fw.value
+        except Exception:
+            pass
+        finally:
+            self._is_updating = False
 
     async def callback(self, current, total):
         if self.cancel_check and self.cancel_check():
             raise asyncio.CancelledError()
 
         now = time.time()
-        if now - self.last_update < 4.5 and current != total:
+        if now - self.last_update < 4.0 and current != total:
             return
 
         dt = now - self.last_update if self.last_update > 0 else (now - self.start_time)
@@ -135,19 +147,18 @@ class UploadTracker:
         else:
             header_text = f"{media_icon} <b>[Job #{self.job_id}] Đang tải {media_label} lên {self.dest_title}...</b>"
 
-        try:
-            await self.message.edit_text(
-                f"{header_text}\n"
-                f"<code>{bar}</code>\n"
-                f"📊 Đã gửi: <code>{cur_mb:.1f} MB</code> / <code>{tot_mb:.1f} MB</code>\n"
-                f"⚡ Tốc độ: <code>{speed_mb:.2f} MB/s</code> | ⏱ Còn lại: <code>{eta_str}</code>\n"
-                f"👉 Bấm nút bên dưới để hủy ngay tác vụ này.",
-                reply_markup=cancel_markup
-            )
-        except errors.FloodWait as fw:
-            self.last_update = now + fw.value
-        except Exception:
-            pass
+        edit_text_content = (
+            f"{header_text}\n"
+            f"<code>{bar}</code>\n"
+            f"📊 Đã gửi: <code>{cur_mb:.1f} MB</code> / <code>{tot_mb:.1f} MB</code>\n"
+            f"⚡ Tốc độ: <code>{speed_mb:.2f} MB/s</code> | ⏱ Còn lại: <code>{eta_str}</code>\n"
+            f"👉 Bấm nút bên dưới để hủy ngay tác vụ này."
+        )
+
+        # Chạy trong background task để KHÔNG BAO GIỜ làm nghẽn luồng upload socket MTProto
+        if not self._is_updating:
+            self._is_updating = True
+            asyncio.create_task(self._safe_edit_background(edit_text_content, cancel_markup))
 
 
 async def cancel_specific_job(message: Message, job_id: int):
