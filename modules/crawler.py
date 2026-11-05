@@ -6,6 +6,7 @@ import re
 import base64
 import hmac
 import hashlib
+import unicodedata
 from typing import List, Dict, Optional, Any
 from urllib.parse import quote, urlparse
 
@@ -16,10 +17,19 @@ logger = logging.getLogger("MovieBot.Crawler")
 DEFAULT_TIMEOUT = 12
 
 SOURCE_LABELS = {
-    "phimapi": "KKPhim (phimapi.com)",
-    "vsmov": "VSMov (vsmov.com)",
-    "nguonc": "NguonC (phim.nguonc.com)"
+    "phimapi": "KKPhim",
+    "vsmov": "VSMov",
+    "nguonc": "NguonC"
 }
+
+
+def remove_vietnamese_accents(input_str: str) -> str:
+    """Xóa dấu tiếng Việt: 'Người Nhện' -> 'Nguoi Nhen'"""
+    if not input_str:
+        return ""
+    nfkd = unicodedata.normalize('NFKD', input_str)
+    res = ''.join([c for c in nfkd if not unicodedata.combining(c)])
+    return res.replace('đ', 'd').replace('Đ', 'D').strip()
 
 
 class MovieCrawler:
@@ -51,10 +61,10 @@ class MovieCrawler:
             return await self._get_latest_phimapi(page)
 
     async def _get_latest_phimapi(self, page: int = 1) -> List[Dict[str, Any]]:
-        url = f"https://phimapi.com/danh-sach/phim-moi-cap-nhat?page={page}"
+        url = "https://phimapi.com/danh-sach/phim-moi-cap-nhat"
         async with aiohttp.ClientSession(headers=self.headers) as session:
             try:
-                async with session.get(url, timeout=DEFAULT_TIMEOUT) as resp:
+                async with session.get(url, params={"page": str(page)}, timeout=DEFAULT_TIMEOUT) as resp:
                     if resp.status == 200:
                         data = await resp.json()
                         items = data.get("items", [])
@@ -66,10 +76,10 @@ class MovieCrawler:
         return []
 
     async def _get_latest_vsmov(self, page: int = 1) -> List[Dict[str, Any]]:
-        url = f"https://vsmov.com/api/danh-sach/phim-moi-cap-nhat?page={page}"
+        url = "https://vsmov.com/api/danh-sach/phim-moi-cap-nhat"
         async with aiohttp.ClientSession(headers=self.headers) as session:
             try:
-                async with session.get(url, timeout=DEFAULT_TIMEOUT) as resp:
+                async with session.get(url, params={"page": str(page)}, timeout=DEFAULT_TIMEOUT) as resp:
                     if resp.status == 200:
                         data = await resp.json()
                         items = data.get("items", [])
@@ -81,10 +91,10 @@ class MovieCrawler:
         return []
 
     async def _get_latest_nguonc(self, page: int = 1) -> List[Dict[str, Any]]:
-        url = f"https://phim.nguonc.com/api/films/phim-moi-cap-nhat?page={page}"
+        url = "https://phim.nguonc.com/api/films/phim-moi-cap-nhat"
         async with aiohttp.ClientSession(headers=self.headers) as session:
             try:
-                async with session.get(url, timeout=DEFAULT_TIMEOUT) as resp:
+                async with session.get(url, params={"page": str(page)}, timeout=DEFAULT_TIMEOUT) as resp:
                     if resp.status == 200:
                         data = await resp.json()
                         items = data.get("items", [])
@@ -96,11 +106,31 @@ class MovieCrawler:
         return []
 
     # ==========================================================
-    # 2. TÌM KIẾM PHIM (SEARCH MOVIES)
+    # 2. TÌM KIẾM PHIM ĐA NGUỒN TỔNG HỢP (AGGREGATED SEARCH)
     # ==========================================================
+    async def search_all_sources(self, keyword: str) -> List[Dict[str, Any]]:
+        """Tìm kiếm đồng thời trên cả 3 nguồn (KKPhim, VSMov, NguonC) và gộp kết quả"""
+        clean_kw = keyword.strip()
+        tasks = [
+            self._search_phimapi(clean_kw),
+            self._search_vsmov(clean_kw),
+            self._search_nguonc(clean_kw)
+        ]
+        res_list = await asyncio.gather(*tasks, return_exceptions=True)
+
+        all_items = []
+        # Lấy tối đa 5 kết quả từ mỗi nguồn để danh sách tổng không vượt quá giới hạn tin nhắn Telegram
+        for res in res_list:
+            if isinstance(res, list):
+                all_items.extend(res[:5])
+
+        return all_items
+
     async def search_movie(self, keyword: str, source: str = None) -> List[Dict[str, Any]]:
         src = (source or self.get_active_source()).lower().strip()
-        if src == "vsmov":
+        if src == "all":
+            return await self.search_all_sources(keyword)
+        elif src == "vsmov":
             return await self._search_vsmov(keyword)
         elif src == "nguonc":
             return await self._search_nguonc(keyword)
@@ -108,49 +138,88 @@ class MovieCrawler:
             return await self._search_phimapi(keyword)
 
     async def _search_phimapi(self, keyword: str) -> List[Dict[str, Any]]:
-        encoded_kw = quote(keyword.strip())
-        url = f"https://phimapi.com/v1/api/tim-kiem?keyword={encoded_kw}&limit=12"
+        clean_kw = keyword.strip()
+        url = "https://phimapi.com/v1/api/tim-kiem"
         async with aiohttp.ClientSession(headers=self.headers) as session:
             try:
-                async with session.get(url, timeout=DEFAULT_TIMEOUT) as resp:
+                # 1. Tìm với từ khóa gốc
+                async with session.get(url, params={"keyword": clean_kw, "limit": "10"}, timeout=DEFAULT_TIMEOUT) as resp:
                     if resp.status == 200:
                         data = await resp.json()
                         items = data.get("data", {}).get("items", [])
-                        for it in items:
-                            it["source"] = "phimapi"
-                        return items
+                        if items:
+                            for it in items:
+                                it["source"] = "phimapi"
+                            return items
+
+                # 2. Fallback tìm không dấu nếu từ khóa có dấu
+                no_acc = remove_vietnamese_accents(clean_kw)
+                if no_acc != clean_kw:
+                    async with session.get(url, params={"keyword": no_acc, "limit": "10"}, timeout=DEFAULT_TIMEOUT) as resp:
+                        if resp.status == 200:
+                            data = await resp.json()
+                            items = data.get("data", {}).get("items", [])
+                            for it in items:
+                                it["source"] = "phimapi"
+                            return items
             except Exception as e:
                 logger.error(f"[Crawler-PhimAPI] Lỗi tìm kiếm '{keyword}': {e}")
         return []
 
     async def _search_vsmov(self, keyword: str) -> List[Dict[str, Any]]:
-        encoded_kw = quote(keyword.strip())
-        url = f"https://vsmov.com/api/tim-kiem?keyword={encoded_kw}"
+        clean_kw = keyword.strip()
+        url = "https://vsmov.com/api/tim-kiem"
         async with aiohttp.ClientSession(headers=self.headers) as session:
             try:
-                async with session.get(url, timeout=DEFAULT_TIMEOUT) as resp:
+                # 1. Tìm với từ khóa gốc qua params dict để aiohttp encode chuẩn
+                async with session.get(url, params={"keyword": clean_kw}, timeout=DEFAULT_TIMEOUT) as resp:
                     if resp.status == 200:
                         data = await resp.json()
                         items = data.get("items", [])
-                        for it in items:
-                            it["source"] = "vsmov"
-                        return items
+                        if items:
+                            for it in items:
+                                it["source"] = "vsmov"
+                            return items
+
+                # 2. Fallback tìm không dấu nếu từ khóa có dấu
+                no_acc = remove_vietnamese_accents(clean_kw)
+                if no_acc != clean_kw:
+                    async with session.get(url, params={"keyword": no_acc}, timeout=DEFAULT_TIMEOUT) as resp:
+                        if resp.status == 200:
+                            data = await resp.json()
+                            items = data.get("items", [])
+                            for it in items:
+                                it["source"] = "vsmov"
+                            return items
             except Exception as e:
                 logger.error(f"[Crawler-VSMov] Lỗi tìm kiếm '{keyword}': {e}")
         return []
 
     async def _search_nguonc(self, keyword: str) -> List[Dict[str, Any]]:
-        encoded_kw = quote(keyword.strip())
-        url = f"https://phim.nguonc.com/api/films/search?keyword={encoded_kw}"
+        clean_kw = keyword.strip()
+        url = "https://phim.nguonc.com/api/films/search"
         async with aiohttp.ClientSession(headers=self.headers) as session:
             try:
-                async with session.get(url, timeout=DEFAULT_TIMEOUT) as resp:
+                # 1. Tìm với từ khóa gốc qua params dict
+                async with session.get(url, params={"keyword": clean_kw}, timeout=DEFAULT_TIMEOUT) as resp:
                     if resp.status == 200:
                         data = await resp.json()
                         items = data.get("items", [])
-                        for it in items:
-                            it["source"] = "nguonc"
-                        return items
+                        if items:
+                            for it in items:
+                                it["source"] = "nguonc"
+                            return items
+
+                # 2. Fallback tìm không dấu nếu từ khóa có dấu
+                no_acc = remove_vietnamese_accents(clean_kw)
+                if no_acc != clean_kw:
+                    async with session.get(url, params={"keyword": no_acc}, timeout=DEFAULT_TIMEOUT) as resp:
+                        if resp.status == 200:
+                            data = await resp.json()
+                            items = data.get("items", [])
+                            for it in items:
+                                it["source"] = "nguonc"
+                            return items
             except Exception as e:
                 logger.error(f"[Crawler-NguonC] Lỗi tìm kiếm '{keyword}': {e}")
         return []
@@ -196,16 +265,10 @@ class MovieCrawler:
                         if data.get("status"):
                             mv = data.get("movie", {})
                             mv["source"] = "vsmov"
-                            # Chuẩn hóa link m3u8 cho từng tập từ link_embed
-                            episodes = data.get("episodes", [])
-                            for server in episodes:
-                                for ep in server.get("server_data", []):
-                                    if not ep.get("link_m3u8") and ep.get("link_embed"):
-                                        ep["link_m3u8"] = self._resolve_vsmov_m3u8(ep["link_embed"])
                             return {
                                 "source": "vsmov",
                                 "movie": mv,
-                                "episodes": episodes
+                                "episodes": data.get("episodes", [])
                             }
             except Exception as e:
                 logger.error(f"[Crawler-VSMov] Lỗi lấy chi tiết '{slug}': {e}")
@@ -220,7 +283,6 @@ class MovieCrawler:
                         data = await resp.json()
                         if data.get("status") == "success" or "movie" in data:
                             raw_mv = data.get("movie", {})
-                            # Chuẩn hóa cấu trúc movie
                             norm_movie = {
                                 "source": "nguonc",
                                 "name": raw_mv.get("name") or slug,
@@ -232,7 +294,6 @@ class MovieCrawler:
                                 "thumb_url": raw_mv.get("thumb_url") or raw_mv.get("poster_url"),
                                 "poster_url": raw_mv.get("poster_url") or raw_mv.get("thumb_url"),
                             }
-                            # Chuẩn hóa danh sách tập NguonC sang cấu trúc episodes/server_data
                             norm_episodes = []
                             for raw_srv in raw_mv.get("episodes", []):
                                 srv_name = raw_srv.get("server_name", "Vietsub")
@@ -243,7 +304,7 @@ class MovieCrawler:
                                         "name": it.get("name", "Tập 01"),
                                         "slug": it.get("slug", "tap-01"),
                                         "link_embed": it.get("embed", ""),
-                                        "link_m3u8": ""  # Sẽ giải mã khi người dùng bấm tải
+                                        "link_m3u8": ""
                                     })
                                 norm_episodes.append({
                                     "server_name": srv_name,
@@ -261,20 +322,32 @@ class MovieCrawler:
     # ==========================================================
     # 4. TRÍCH XUẤT LUỒNG STREAM / M3U8 (STREAM RESOLVER)
     # ==========================================================
-    @staticmethod
-    def _resolve_vsmov_m3u8(embed_url: str) -> str:
-        """Chuyển đổi link embed của VSMov thành link m3u8 direct master playlist"""
+    async def _resolve_vsmov_m3u8(self, embed_url: str) -> str:
+        """Bóc tách signedMasterUrl có chữ ký token từ trang embed của VSMov"""
         if not embed_url:
             return ""
-        # Link embed mẫu: https://v6.streamvsmov.com/video/fe77d841-8094-4775-a4ae-5d6a2af0351d
-        # Master playlist: https://v6.streamvsmov.com/stream/fe77d841-8094-4775-a4ae-5d6a2af0351d/master.m3u8
+        try:
+            headers = {
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+                "Referer": "https://vsmov.com/"
+            }
+            async with aiohttp.ClientSession(headers=headers) as session:
+                async with session.get(embed_url, timeout=8) as resp:
+                    if resp.status == 200:
+                        html = await resp.text()
+                        m = re.search(r'signedMasterUrl\s*:\s*["\']([^"\']+)["\']', html)
+                        if m and m.group(1):
+                            return m.group(1).replace("\\/", "/")
+        except Exception as e:
+            logger.debug(f"[VSMov] Không bóc được signedMasterUrl ({e}), fallback link master.")
+
         if "/video/" in embed_url:
             clean_url = embed_url.split("?")[0].rstrip("/")
             return clean_url.replace("/video/", "/stream/") + "/master.m3u8"
         return embed_url
 
     async def _resolve_nguonc_m3u8(self, embed_url: str) -> Optional[str]:
-        """Giải mã link m3u8 từ embed của NguonC (hỗ trợ bootstrap AES-GCM hoặc data-obf)"""
+        """Giải mã link m3u8 từ embed của NguonC"""
         if not embed_url:
             return None
         try:
@@ -325,7 +398,6 @@ class MovieCrawler:
                         async with session.post(api_href, json=post_body, headers=post_headers, timeout=10) as p_resp:
                             if p_resp.status == 200:
                                 p_data = await p_resp.json()
-                                # Giải mã aesgcm-v1 envelope
                                 if p_data.get("format") == "aesgcm-v1":
                                     iv_hex = p_data.get("iv", "")
                                     data_b64 = p_data.get("data", "")
@@ -341,11 +413,11 @@ class MovieCrawler:
                                 if pl_url:
                                     return pl_url
         except Exception as e:
-            logger.debug(f"[Crawler-NguonC] Giải mã bootstrap m3u8 không thành công ({e}), fallback link embed.")
+            logger.debug(f"[Crawler-NguonC] Bóc tách stream không thành công: {e}")
         return None
 
     async def extract_episode_stream(self, detail: Dict[str, Any], server_idx: int = 0, ep_idx: int = 0) -> Optional[Dict[str, str]]:
-        """Bóc tách thông tin tập, link phát m3u8 hoặc embed và Referer chuẩn xác"""
+        """Bóc tách thông tin tập, link phát m3u8 direct và Referer chuẩn xác"""
         try:
             source = detail.get("source") or "phimapi"
             episodes = detail.get("episodes", [])
@@ -368,19 +440,19 @@ class MovieCrawler:
             if source == "vsmov":
                 referer = "https://vsmov.com/"
                 if not link_m3u8 and link_embed:
-                    link_m3u8 = self._resolve_vsmov_m3u8(link_embed)
+                    link_m3u8 = await self._resolve_vsmov_m3u8(link_embed)
+                stream_url = link_m3u8
             elif source == "nguonc":
                 referer = "https://phim.nguonc.com/"
                 if not link_m3u8 and link_embed:
                     resolved = await self._resolve_nguonc_m3u8(link_embed)
                     if resolved:
                         link_m3u8 = resolved
-                    else:
-                        link_m3u8 = link_embed  # Fallback sang embed link
+                # Nếu chỉ là link web embed.php mà không bóc được .m3u8, đặt stream_url là None
+                stream_url = link_m3u8 if (link_m3u8 and ".m3u8" in link_m3u8) else None
             else:  # phimapi
                 referer = "https://phimapi.com/"
-
-            stream_url = link_m3u8 if link_m3u8 else link_embed
+                stream_url = link_m3u8
 
             return {
                 "source": source,
@@ -394,27 +466,6 @@ class MovieCrawler:
             }
         except Exception as e:
             logger.error(f"[Crawler] Lỗi bóc tách stream tập phim: {e}")
-            return None
-
-    # Tương thích ngược với code cũ
-    def extract_episode_m3u8(self, detail: Dict[str, Any], server_idx: int = 0, ep_idx: int = 0) -> Optional[Dict[str, str]]:
-        try:
-            episodes = detail.get("episodes", [])
-            if not episodes or server_idx >= len(episodes):
-                return None
-            server = episodes[server_idx]
-            server_data = server.get("server_data", [])
-            if not server_data or ep_idx >= len(server_data):
-                return None
-            ep = server_data[ep_idx]
-            return {
-                "server_name": server.get("server_name", "Vietsub"),
-                "ep_name": ep.get("name", "Tập 01"),
-                "ep_slug": ep.get("slug", "tap-01"),
-                "link_m3u8": ep.get("link_m3u8", "") or ep.get("link_embed", ""),
-                "link_embed": ep.get("link_embed", "")
-            }
-        except Exception:
             return None
 
 

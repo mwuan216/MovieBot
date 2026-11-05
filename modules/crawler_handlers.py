@@ -17,8 +17,6 @@ from modules.helpers import auto_delete_message, build_reply_keyboard, build_inl
 from modules.jobs import enqueue_download_job
 from modules.crawler import crawler, SOURCE_LABELS
 
-PAGE_EPISODES_SIZE = 15  # 15 tập mỗi trang (3 tập x 5 hàng)
-
 
 def normalize_quality(raw_q: str) -> str:
     """Chuẩn hóa chuỗi chất lượng từ API thành số độ phân giải pixel chuẩn (1080, 720...)"""
@@ -40,76 +38,57 @@ def normalize_quality(raw_q: str) -> str:
     return "1080"
 
 
-def build_source_selector_row(active_src: str, action: str, param: str = "") -> List[InlineKeyboardButton]:
-    """Tạo hàng nút chọn nguồn phim: PhimAPI, VSMov, NguonC"""
-    buttons = []
-    sources = [
-        ("phimapi", "PhimAPI"),
-        ("vsmov", "VSMov"),
-        ("nguonc", "NguonC")
-    ]
-    for key, name in sources:
-        bullet = "🔘" if key == active_src else "⚪"
-        safe_param = quote(param)[:30] if param else "_"
-        cb_data = f"kp_src:{key}:{action}:{safe_param}"
-        buttons.append(InlineKeyboardButton(f"{bullet} {name}", callback_data=cb_data))
-    return buttons
-
-
 # ==========================================================
-# 1. TÌM KIẾM PHIM (/find, /phim, /timkiem)
+# 1. TÌM KIẾM PHIM ĐA NGUỒN TỰ ĐỘNG (/find, /phim, /timkiem)
 # ==========================================================
 @bot.on_message((filters.command(["find", "phim", "timkiem"]) & (ALLOWED_GROUP_FILTER | filters.private)))
 async def cmd_find_movie(client: Client, message: Message):
-    """Tìm kiếm phim từ các kho phim đa nguồn"""
+    """Tìm kiếm phim đồng thời từ tất cả các nguồn (KKPhim, VSMov, NguonC)"""
     args = message.text.split(maxsplit=1)
     if len(args) < 2 or not args[1].strip():
         reply = await message.reply_text(
             "⚠️ <b>Vui lòng nhập tên phim cần tìm!</b>\n\n"
             "👉 <i>Ví dụ:</i>\n"
             "• <code>/find Người Nhện</code>\n"
-            "• <code>/find One Piece</code>\n"
-            "• <code>/find Avatar</code>\n\n"
-            "💡 <i>Bạn cũng có thể bấm nút <b>'🔍 Tìm phim'</b> hoặc <b>'🔥 Phim mới'</b> ở bàn phím bên dưới.</i>",
+            "• <code>/find Ngọc Điệm Thu</code>\n"
+            "• <code>/find One Piece</code>\n\n"
+            "💡 <i>MovieBot sẽ tự động quét đồng thời cả 3 kho phim: KKPhim, VSMov và NguonC!</i>",
             reply_markup=build_reply_keyboard()
         )
         asyncio.create_task(auto_delete_message(reply, 20))
         return
 
     keyword = args[1].strip()
-    active_src = crawler.get_active_source()
-    src_title = SOURCE_LABELS.get(active_src, active_src.upper())
-    status_msg = await message.reply_text(f"🔍 Đang tìm kiếm <b>{html.escape(keyword)}</b> từ <b>{src_title}</b>...")
+    status_msg = await message.reply_text(f"🔍 Đang quét kho phim tìm: <b>{html.escape(keyword)}</b>...")
 
     try:
-        items = await crawler.search_movie(keyword, source=active_src)
+        items = await crawler.search_all_sources(keyword)
         if not items:
-            markup = InlineKeyboardMarkup([
-                build_source_selector_row(active_src, "s", keyword),
-                [InlineKeyboardButton("❌ Đóng tìm kiếm", callback_data="kp_close")]
-            ])
             await status_msg.edit_text(
-                f"❌ Không tìm thấy phim nào khớp với từ khóa: <b>{html.escape(keyword)}</b> trên nguồn <b>{src_title}</b>.\n"
-                f"👇 <i>Hãy thử bấm chọn nguồn khác ở trên:</i>",
-                reply_markup=markup
+                f"❌ Không tìm thấy phim nào khớp với từ khóa: <b>{html.escape(keyword)}</b> trên cả 3 nguồn (KKPhim, VSMov, NguonC).\n"
+                f"💡 <i>Gợi ý: Thử tìm bằng tên tiếng Anh hoặc từ khóa ngắn hơn.</i>"
             )
+            asyncio.create_task(auto_delete_message(status_msg, 20))
             return
 
-        buttons = [build_source_selector_row(active_src, "s", keyword)]
-        for item in items[:8]:  # 8 kết quả phù hợp nhất
+        buttons = []
+        for item in items[:15]:  # Hiển thị tối đa 15 kết quả phù hợp nhất
             name = item.get("name") or "Phim"
             year = item.get("year", "")
             slug = item.get("slug", "")
-            label = f"🎬 {name} ({year})" if year else f"🎬 {name}"
-            buttons.append([InlineKeyboardButton(label[:42], callback_data=f"kp_v:{slug[:40]}:{active_src[:7]}:0:1")])
+            src_key = item.get("source", "phimapi")
+            src_tag = SOURCE_LABELS.get(src_key, src_key.upper())
+
+            label = f"🎬 [{src_tag}] {name} ({year})" if year else f"🎬 [{src_tag}] {name}"
+            cb_data = f"kp_v:{slug[:36]}:{src_key[:7]}:0"
+            buttons.append([InlineKeyboardButton(label[:45], callback_data=cb_data)])
 
         buttons.append([InlineKeyboardButton("❌ Đóng tìm kiếm", callback_data="kp_close")])
         markup = InlineKeyboardMarkup(buttons)
 
         await status_msg.edit_text(
-            f"🎬 <b>Tìm thấy {len(items)} phim cho từ khóa:</b> <code>{html.escape(keyword)}</code>\n"
-            f"📡 <b>Nguồn:</b> {src_title}\n"
-            f"👇 <i>Bấm vào tên phim để xem tập & tải, hoặc bấm nút đổi nguồn khác:</i>",
+            f"🎬 <b>Tìm thấy {len(items)} kết quả cho từ khóa:</b> <code>{html.escape(keyword)}</code>\n"
+            f"👇 <i>Bấm vào phim từ nguồn bạn muốn để xem danh sách tập và tải về:</i>",
             reply_markup=markup
         )
     except Exception as e:
@@ -130,24 +109,23 @@ async def cmd_latest_movies(client: Client, message: Message):
     try:
         items = await crawler.get_latest_movies(page=1, source=active_src)
         if not items:
-            markup = InlineKeyboardMarkup([
-                build_source_selector_row(active_src, "l", "1"),
-                [InlineKeyboardButton("❌ Đóng", callback_data="kp_close")]
-            ])
-            await status_msg.edit_text(
-                f"❌ Chưa nạp được danh sách phim mới từ nguồn <b>{src_title}</b>.\n"
-                f"👇 <i>Thử đổi nguồn khác:</i>",
-                reply_markup=markup
-            )
+            await status_msg.edit_text(f"❌ Chưa nạp được danh sách phim mới từ nguồn <b>{src_title}</b>.")
             return
 
-        buttons = [build_source_selector_row(active_src, "l", "1")]
-        for item in items[:10]:
+        buttons = []
+        # Hàng nút chọn nhanh nguồn xem phim mới
+        src_row = []
+        for k, v in SOURCE_LABELS.items():
+            bullet = "🔘" if k == active_src else "⚪"
+            src_row.append(InlineKeyboardButton(f"{bullet} {v}", callback_data=f"kp_lsrc:{k}"))
+        buttons.append(src_row)
+
+        for item in items[:12]:
             name = item.get("name") or "Phim"
             year = item.get("year", "")
             slug = item.get("slug", "")
             label = f"🔥 {name} ({year})" if year else f"🔥 {name}"
-            buttons.append([InlineKeyboardButton(label[:42], callback_data=f"kp_v:{slug[:40]}:{active_src[:7]}:0:1")])
+            buttons.append([InlineKeyboardButton(label[:45], callback_data=f"kp_v:{slug[:36]}:{active_src[:7]}:0")])
 
         buttons.append([InlineKeyboardButton("❌ Đóng", callback_data="kp_close")])
         markup = InlineKeyboardMarkup(buttons)
@@ -162,81 +140,24 @@ async def cmd_latest_movies(client: Client, message: Message):
         await status_msg.edit_text(f"⚠️ Lỗi: {e}")
 
 
-# ==========================================================
-# 3. XỬ LÝ CHUYỂN ĐỔI NGUỒN PHIM (CALLBACK SOURCE SELECTOR)
-# ==========================================================
-@bot.on_callback_query(filters.regex(r"^kp_src:([a-z]+):([a-z]):(.*)"))
-async def cb_switch_source(client: Client, callback_query: CallbackQuery):
-    """Người dùng bấm đổi nguồn phim trên giao diện tìm kiếm hoặc phim mới"""
+@bot.on_callback_query(filters.regex(r"^kp_lsrc:([a-z]+)"))
+async def cb_switch_latest_source(client: Client, callback_query: CallbackQuery):
+    """Chuyển đổi nguồn khi xem danh sách phim mới"""
     new_src = callback_query.matches[0].group(1)
-    action = callback_query.matches[0].group(2)
-    param = unquote(callback_query.matches[0].group(3))
-    if param == "_":
-        param = ""
-
     db.set_crawler_source(new_src)
-    src_title = SOURCE_LABELS.get(new_src, new_src.upper())
-    await callback_query.answer(f"🌐 Đã chuyển sang nguồn: {src_title}")
-
-    try:
-        if action == "s" and param:
-            # Tìm kiếm với từ khóa param
-            items = await crawler.search_movie(param, source=new_src)
-            buttons = [build_source_selector_row(new_src, "s", param)]
-            if items:
-                for item in items[:8]:
-                    name = item.get("name") or "Phim"
-                    year = item.get("year", "")
-                    slug = item.get("slug", "")
-                    label = f"🎬 {name} ({year})" if year else f"🎬 {name}"
-                    buttons.append([InlineKeyboardButton(label[:42], callback_data=f"kp_v:{slug[:40]}:{new_src[:7]}:0:1")])
-            buttons.append([InlineKeyboardButton("❌ Đóng tìm kiếm", callback_data="kp_close")])
-
-            status_text = (
-                f"🎬 <b>Kết quả tìm kiếm cho từ khóa:</b> <code>{html.escape(param)}</code>\n"
-                f"📡 <b>Nguồn:</b> {src_title} ({len(items)} kết quả)\n"
-                f"👇 <i>Chọn phim hoặc bấm nút đổi nguồn khác:</i>"
-            ) if items else (
-                f"❌ Không tìm thấy phim nào cho từ khóa: <code>{html.escape(param)}</code> trên <b>{src_title}</b>.\n"
-                f"👇 <i>Thử bấm chọn nguồn khác ở trên:</i>"
-            )
-            await callback_query.message.edit_text(status_text, reply_markup=InlineKeyboardMarkup(buttons))
-
-        else:
-            # Danh sách phim mới
-            page = int(param) if param.isdigit() else 1
-            items = await crawler.get_latest_movies(page=page, source=new_src)
-            buttons = [build_source_selector_row(new_src, "l", str(page))]
-            if items:
-                for item in items[:10]:
-                    name = item.get("name") or "Phim"
-                    year = item.get("year", "")
-                    slug = item.get("slug", "")
-                    label = f"🔥 {name} ({year})" if year else f"🔥 {name}"
-                    buttons.append([InlineKeyboardButton(label[:42], callback_data=f"kp_v:{slug[:40]}:{new_src[:7]}:0:1")])
-            buttons.append([InlineKeyboardButton("❌ Đóng", callback_data="kp_close")])
-
-            status_text = (
-                f"🔥 <b>Top phim mới cập nhật hôm nay:</b>\n"
-                f"📡 <b>Nguồn:</b> {src_title}\n"
-                f"👇 <i>Chọn phim để xem danh sách tập và tải về kho Telegram:</i>"
-            )
-            await callback_query.message.edit_text(status_text, reply_markup=InlineKeyboardMarkup(buttons))
-
-    except Exception as e:
-        await callback_query.message.reply_text(f"⚠️ Lỗi chuyển nguồn: {e}")
+    await callback_query.answer(f"🌐 Nguồn: {SOURCE_LABELS.get(new_src, new_src)}")
+    await cmd_latest_movies(client, callback_query.message)
 
 
 # ==========================================================
-# 4. XEM CHI TIẾT PHIM & CHỌN TẬP PHIM (PAGINATION)
+# 3. XEM CHI TIẾT PHIM & TẤT CẢ CÁC TẬP (KHÔNG PHÂN TRANG)
 # ==========================================================
-@bot.on_callback_query(filters.regex(r"^kp_v:(.+):([a-z]+):(\d+):(\d+)"))
-async def cb_view_movie_paginated(client: Client, callback_query: CallbackQuery):
-    """Hiển thị chi tiết phim, danh sách tập phân trang và các tùy chọn tải"""
+@bot.on_callback_query(filters.regex(r"^kp_v:(.+):([a-z]+):(\d+)"))
+async def cb_view_movie(client: Client, callback_query: CallbackQuery):
+    """Hiển thị chi tiết phim và toàn bộ danh sách tập không cần phân trang"""
     slug = callback_query.matches[0].group(1)
     source = callback_query.matches[0].group(2)
     server_idx = int(callback_query.matches[0].group(3))
-    current_page = int(callback_query.matches[0].group(4))
 
     await callback_query.answer("Đang nạp thông tin phim...")
 
@@ -258,12 +179,12 @@ async def cb_view_movie_paginated(client: Client, callback_query: CallbackQuery)
         if len(content) > 160:
             content = content[:160] + "..."
 
+        src_label = SOURCE_LABELS.get(source, source.upper())
         text_lines = [
             f"🎬 <b>{html.escape(name)}</b>",
         ]
         if orig_name:
             text_lines.append(f"📌 <i>Tên gốc:</i> {html.escape(orig_name)}")
-        src_label = SOURCE_LABELS.get(source, source.upper())
         text_lines.append(f"📅 <b>Năm:</b> {year} | <b>Chất lượng:</b> {quality} | <b>Bản:</b> {lang}")
         text_lines.append(f"📡 <b>Nguồn:</b> {src_label}")
         if content:
@@ -280,55 +201,40 @@ async def cb_view_movie_paginated(client: Client, callback_query: CallbackQuery)
             server_data = server.get("server_data", [])
             total_eps = len(server_data)
 
-            # Nếu có nhiều server, thêm hàng nút chuyển server
+            # Nếu có nhiều server, thêm hàng nút chọn server
             if len(episodes) > 1:
                 srv_btns = []
                 for s_i, s_item in enumerate(episodes[:3]):
                     s_title = s_item.get("server_name", f"Server #{s_i+1}")[:12]
                     badge = "🔘" if s_i == server_idx else "⚪"
-                    srv_btns.append(InlineKeyboardButton(f"{badge} {s_title}", callback_data=f"kp_v:{slug[:35]}:{source[:7]}:{s_i}:1"))
+                    srv_btns.append(InlineKeyboardButton(f"{badge} {s_title}", callback_data=f"kp_v:{slug[:36]}:{source[:7]}:{s_i}"))
                 btn_rows.append(srv_btns)
 
             text_lines.append(f"📡 <i>Server:</i> <b>{html.escape(server_name)}</b> ({total_eps} tập)")
 
-            # Phân trang tập: 15 tập/trang
-            total_pages = max(1, (total_eps + PAGE_EPISODES_SIZE - 1) // PAGE_EPISODES_SIZE)
-            current_page = max(1, min(current_page, total_pages))
-
-            start_idx = (current_page - 1) * PAGE_EPISODES_SIZE
-            end_idx = min(start_idx + PAGE_EPISODES_SIZE, total_eps)
-            page_data = server_data[start_idx:end_idx]
-
-            # Tạo lưới 3 tập mỗi hàng
+            # Render TRỌN BỘ TẤT CẢ CÁC TẬP không cần phân trang (3 tập mỗi hàng)
             row = []
-            for i, ep in enumerate(page_data):
-                real_ep_idx = start_idx + i
-                ep_name = ep.get("name", f"Tập {real_ep_idx + 1}")
-                row.append(InlineKeyboardButton(f"📥 {ep_name[:12]}", callback_data=f"kp_d:{slug[:32]}:{source[:7]}:{server_idx}:{real_ep_idx}"))
+            for ep_idx, ep in enumerate(server_data):
+                ep_name = ep.get("name", f"Tập {ep_idx + 1}")
+                row.append(InlineKeyboardButton(f"📥 {ep_name[:12]}", callback_data=f"kp_d:{slug[:32]}:{source[:7]}:{server_idx}:{ep_idx}"))
                 if len(row) == 3:
                     btn_rows.append(row)
                     row = []
             if row:
                 btn_rows.append(row)
 
-            # Thanh điều hướng phân trang nếu > 1 trang
-            if total_pages > 1:
-                nav_row = []
-                if current_page > 1:
-                    nav_row.append(InlineKeyboardButton("◀️ Trước", callback_data=f"kp_v:{slug[:35]}:{source[:7]}:{server_idx}:{current_page - 1}"))
-                nav_row.append(InlineKeyboardButton(f"📄 Trang {current_page}/{total_pages}", callback_data="kp_noop"))
-                if current_page < total_pages:
-                    nav_row.append(InlineKeyboardButton("Sau ▶️", callback_data=f"kp_v:{slug[:35]}:{source[:7]}:{server_idx}:{current_page + 1}"))
-                btn_rows.append(nav_row)
-
-            # Nút tải toàn bộ nếu có từ 2 tập trở lên: Có 2 lựa chọn Tuần tự và Song song
+            # Nút tải toàn bộ: Tuần tự và Song song (nếu từ 2 tập trở lên)
             if total_eps > 1:
                 btn_rows.append([
                     InlineKeyboardButton(f"🔄 Tải toàn bộ: Tuần tự ({total_eps} tập)", callback_data=f"kp_all:{slug[:30]}:{source[:7]}:{server_idx}:seq"),
                     InlineKeyboardButton(f"⚡ Song song ({total_eps} tập)", callback_data=f"kp_all:{slug[:30]}:{source[:7]}:{server_idx}:par")
                 ])
+            elif total_eps == 1:
+                btn_rows.append([
+                    InlineKeyboardButton("📥 Tải phim (Full)", callback_data=f"kp_d:{slug[:32]}:{source[:7]}:{server_idx}:0")
+                ])
 
-        btn_rows.append([InlineKeyboardButton("🔙 Quay lại", callback_data="kp_close")])
+        btn_rows.append([InlineKeyboardButton("🔙 Đóng", callback_data="kp_close")])
 
         await callback_query.message.edit_text(
             "\n".join(text_lines),
@@ -338,14 +244,8 @@ async def cb_view_movie_paginated(client: Client, callback_query: CallbackQuery)
         await callback_query.message.reply_text(f"⚠️ Lỗi hiển thị phim: {e}")
 
 
-@bot.on_callback_query(filters.regex(r"^kp_noop$"))
-async def cb_noop(client: Client, callback_query: CallbackQuery):
-    """Nút thông tin trang không làm gì khi bấm"""
-    await callback_query.answer()
-
-
 # ==========================================================
-# 5. TẢI 1 TẬP PHIM CỤ THỂ
+# 4. TẢI 1 TẬP PHIM CỤ THỂ
 # ==========================================================
 @bot.on_callback_query(filters.regex(r"^kp_d:(.+):([a-z]+):(\d+):(\d+)"))
 async def cb_download_episode(client: Client, callback_query: CallbackQuery):
@@ -355,7 +255,7 @@ async def cb_download_episode(client: Client, callback_query: CallbackQuery):
     server_idx = int(callback_query.matches[0].group(3))
     ep_idx = int(callback_query.matches[0].group(4))
 
-    await callback_query.answer("Đang lấy luồng stream...")
+    await callback_query.answer("Đang lấy luồng video...")
 
     try:
         detail = await crawler.get_movie_detail(slug, source=source)
@@ -365,10 +265,18 @@ async def cb_download_episode(client: Client, callback_query: CallbackQuery):
 
         movie = detail.get("movie", {})
         stream_info = await crawler.extract_episode_stream(detail, server_idx=server_idx, ep_idx=ep_idx)
+        
+        # Kiểm tra xem có luồng direct stream hợp lệ không
         if not stream_info or not stream_info.get("stream_url"):
-            await callback_query.message.reply_text("❌ Không tìm thấy link luồng phát cho tập này.")
+            src_tag = SOURCE_LABELS.get(source, source.upper())
+            await callback_query.message.reply_text(
+                f"⚠️ <b>Tập phim này từ nguồn {src_tag} không hỗ trợ luồng tải trực tiếp!</b>\n\n"
+                f"👉 <i>Gợi ý:</i> Bạn hãy dùng lệnh <code>/find</code> và bấm chọn bản phim có nhãn <b>[KKPhim]</b> hoặc <b>[VSMov]</b> để tải tốc độ cao mượt mà!",
+                reply_markup=build_reply_keyboard()
+            )
             return
 
+        stream_url = stream_info["stream_url"]
         movie_name = movie.get("name") or slug
         ep_name = stream_info.get("ep_name", "Tập 01")
         lang = movie.get("lang", "Vietsub")
@@ -378,7 +286,6 @@ async def cb_download_episode(client: Client, callback_query: CallbackQuery):
         if lang:
             clean_title = f"{clean_title} ({lang})"
 
-        stream_url = stream_info["stream_url"]
         referer = stream_info.get("referer", "https://phimapi.com/")
         poster_url = movie.get("thumb_url") or movie.get("poster_url")
 
@@ -405,10 +312,11 @@ async def cb_download_episode(client: Client, callback_query: CallbackQuery):
             reuse_message=False
         )
 
+        src_tag = SOURCE_LABELS.get(source, source.upper())
         confirm_text = (
             f"✅ <b>Đã thêm vào hàng đợi tải kho phim!</b>\n"
             f"🎬 <b>Phim:</b> {html.escape(clean_title)}\n"
-            f"📡 <b>Chất lượng:</b> {quality}p | <b>Nguồn:</b> {source.upper()}\n"
+            f"📡 <b>Chất lượng:</b> {quality}p | <b>Nguồn:</b> {src_tag}\n"
             f"🚀 <i>MovieBot sẽ tự động tải luồng và đăng vào Topic Movie 317!</i>"
         )
         await callback_query.message.reply_text(confirm_text)
@@ -418,7 +326,7 @@ async def cb_download_episode(client: Client, callback_query: CallbackQuery):
 
 
 # ==========================================================
-# 6. TẢI TOÀN BỘ PHIM BỘ (TUẦN TỰ HOẶC SONG SONG)
+# 5. TẢI TOÀN BỘ PHIM BỘ (TUẦN TỰ HOẶC SONG SONG)
 # ==========================================================
 @bot.on_callback_query(filters.regex(r"^kp_all:(.+):([a-z]+):(\d+):([a-z]+)"))
 async def cb_download_all_episodes(client: Client, callback_query: CallbackQuery):
@@ -428,7 +336,7 @@ async def cb_download_all_episodes(client: Client, callback_query: CallbackQuery
     server_idx = int(callback_query.matches[0].group(3))
     mode_chosen = callback_query.matches[0].group(4)  # "seq" hoặc "par"
 
-    # Nếu người dùng bấm tải tuần tự, đảm bảo concurrency limit chuyển thành 1
+    # Nếu chọn tuần tự -> chuyển concurrency limit về 1
     if mode_chosen == "seq":
         db.set_concurrency_limit(1)
         mode_label = "Tuần tự (1 tập/lần - An toàn, chống FloodWait)"
@@ -454,9 +362,12 @@ async def cb_download_all_episodes(client: Client, callback_query: CallbackQuery
         poster_url = movie.get("thumb_url") or movie.get("poster_url")
 
         added_count = 0
+        skipped_count = 0
+
         for ep_idx in range(len(server_data)):
             stream_info = await crawler.extract_episode_stream(detail, server_idx=server_idx, ep_idx=ep_idx)
             if not stream_info or not stream_info.get("stream_url"):
+                skipped_count += 1
                 continue
 
             ep_name = stream_info.get("ep_name", f"Tập {ep_idx + 1}")
@@ -490,6 +401,14 @@ async def cb_download_all_episodes(client: Client, callback_query: CallbackQuery
             added_count += 1
             await asyncio.sleep(0.04)
 
+        if added_count == 0:
+            src_tag = SOURCE_LABELS.get(source, source.upper())
+            await callback_query.message.reply_text(
+                f"❌ <b>Không thể tải các tập của phim này từ nguồn {src_tag}!</b>\n\n"
+                f"💡 Nguồn này sử dụng server bảo vệ chống tải tự động. Vui lòng bấm chọn bản phim có nhãn <b>[KKPhim]</b> hoặc <b>[VSMov]</b> để tải đầy đủ các tập!"
+            )
+            return
+
         await callback_query.message.reply_text(
             f"✅ <b>Đã thêm thành công {added_count} tập phim '{html.escape(movie_name)}' ({quality}p) vào hàng đợi!</b>\n"
             f"⚙️ <b>Chế độ tải:</b> {mode_label}\n"
@@ -501,7 +420,7 @@ async def cb_download_all_episodes(client: Client, callback_query: CallbackQuery
 
 
 # ==========================================================
-# 7. ĐỔI CHẾ ĐỘ TẢI TUẦN TỰ / SONG SONG (/concurrency, /parallel)
+# 6. ĐỔI CHẾ ĐỘ TẢI TUẦN TỰ / SONG SONG (/concurrency, /parallel)
 # ==========================================================
 @bot.on_message((filters.command(["concurrency", "parallel", "tuantu", "mode_dl"]) & (ALLOWED_GROUP_FILTER | filters.private)))
 async def cmd_toggle_concurrency(client: Client, message: Message):
@@ -564,69 +483,20 @@ async def cb_set_concurrency(client: Client, callback_query: CallbackQuery):
 
 
 # ==========================================================
-# 8. ĐỔI KHO PHIM (/source_movie, /nguonphim)
-# ==========================================================
-@bot.on_message((filters.command(["source_movie", "nguonphim"]) & (ALLOWED_GROUP_FILTER | filters.private)))
-async def cmd_source_movie(client: Client, message: Message):
-    """Lệnh cài đặt nguồn phim mặc định"""
-    curr = crawler.get_active_source()
-    src_title = SOURCE_LABELS.get(curr, curr.upper())
-
-    buttons = []
-    for k, v in SOURCE_LABELS.items():
-        bullet = "🔘" if k == curr else "⚪"
-        buttons.append([InlineKeyboardButton(f"{bullet} {v}", callback_data=f"set_src:{k}")])
-    buttons.append([InlineKeyboardButton("❌ Đóng", callback_data="kp_close")])
-
-    await message.reply_text(
-        f"🌐 <b>CÀI ĐẶT NGUỒN PHIM MẶC ĐỊNH:</b>\n\n"
-        f"📌 <b>Nguồn hiện tại:</b> <code>{src_title}</code>\n\n"
-        f"👇 <i>Chọn kho phim bạn muốn ưu tiên tìm kiếm và tải:</i>",
-        reply_markup=InlineKeyboardMarkup(buttons)
-    )
-
-
-@bot.on_callback_query(filters.regex(r"^set_src:([a-z]+)"))
-async def cb_set_source_movie(client: Client, callback_query: CallbackQuery):
-    """Callback chọn nguồn phim"""
-    src = callback_query.matches[0].group(1)
-    db.set_crawler_source(src)
-    src_title = SOURCE_LABELS.get(src, src.upper())
-    await callback_query.answer(f"✅ Đã chọn nguồn: {src_title}", show_alert=True)
-
-    buttons = []
-    for k, v in SOURCE_LABELS.items():
-        bullet = "🔘" if k == src else "⚪"
-        buttons.append([InlineKeyboardButton(f"{bullet} {v}", callback_data=f"set_src:{k}")])
-    buttons.append([InlineKeyboardButton("❌ Đóng", callback_data="kp_close")])
-
-    try:
-        await callback_query.message.edit_text(
-            f"🌐 <b>CÀI ĐẶT NGUỒN PHIM MẶC ĐỊNH:</b>\n\n"
-            f"📌 <b>Nguồn hiện tại:</b> <code>{src_title}</code>\n\n"
-            f"✅ <i>Cài đặt đã được lưu! Tất cả các lệnh tìm kiếm và phim mới sẽ dùng nguồn này.</i>",
-            reply_markup=InlineKeyboardMarkup(buttons)
-        )
-    except Exception:
-        pass
-
-
-# ==========================================================
-# 9. XỬ LÝ CÁC NÚT BẤM TRÊN REPLY KEYBOARD & INLINE MENU
+# 7. XỬ LÝ CÁC NÚT BẤM TRÊN REPLY KEYBOARD & INLINE MENU
 # ==========================================================
 @bot.on_message(ALLOWED_GROUP_FILTER & filters.regex(r"^🔍 Tìm phim$"))
 async def reply_btn_find_movie(client: Client, message: Message):
     """Bấm nút '🔍 Tìm phim' trên bàn phím Reply Keyboard"""
-    curr = crawler.get_active_source()
-    src_title = SOURCE_LABELS.get(curr, curr.upper())
     await message.reply_text(
-        f"🔍 <b>TÌM KIẾM PHIM ({src_title}):</b>\n\n"
-        f"👉 Gõ lệnh theo cú pháp: <code>/find &lt;tên phim&gt;</code>\n\n"
-        f"<i>Ví dụ:</i>\n"
-        f"• <code>/find Người Nhện</code>\n"
-        f"• <code>/find One Piece</code>\n"
-        f"• <code>/find Avatar</code>\n\n"
-        f"💡 Hoặc bấm <b>'🔥 Phim mới'</b> để xem danh sách cập nhật hôm nay."
+        "🔍 <b>TÌM KIẾM PHIM ĐA NGUỒN (KKPhim, VSMov, NguonC):</b>\n\n"
+        "👉 Gõ lệnh theo cú pháp: <code>/find &lt;tên phim&gt;</code>\n\n"
+        "<i>Ví dụ:</i>\n"
+        "• <code>/find Người Nhện</code>\n"
+        "• <code>/find Ngọc Điệm Thu</code>\n"
+        "• <code>/find One Piece</code>\n\n"
+        "💡 Hệ thống sẽ tự động quét cả 3 kho phim và trả về đầy đủ các bản phim để bạn chọn!",
+        reply_markup=build_reply_keyboard()
     )
 
 
@@ -682,7 +552,7 @@ async def cb_menu_find_hint(client: Client, callback_query: CallbackQuery):
     await callback_query.message.reply_text(
         "🔍 <b>TÌM KIẾM PHIM:</b>\n\n"
         "👉 Gõ lệnh: <code>/find &lt;tên phim&gt;</code>\n"
-        "<i>Ví dụ:</i> <code>/find One Piece</code>"
+        "<i>Ví dụ:</i> <code>/find Người Nhện</code>"
     )
 
 

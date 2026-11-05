@@ -768,6 +768,7 @@ def download_stream(stream_url: str, referer_url: str, origin_url: str = "", coo
             )
 
     ydl_opts = {
+        'net_backend': 'urllib',
         'outtmpl': out_tmpl,
         'format': format_selector,
         'merge_output_format': 'mp4' if not is_audio_only else None,
@@ -788,13 +789,6 @@ def download_stream(stream_url: str, referer_url: str, origin_url: str = "", coo
         } if not is_audio_only else {},
         'progress_hooks': [ytdl_hook],
     }
-
-    try:
-        from yt_dlp.networking.impersonate import ImpersonateTarget
-        ydl_opts['impersonate'] = ImpersonateTarget.from_str('chrome')
-        ydl_opts['extractor_args'] = {'generic': {'impersonate': ['chrome']}}
-    except Exception:
-        pass
 
     is_m3u8 = ".m3u8" in stream_url.lower()
 
@@ -910,6 +904,16 @@ def download_stream(stream_url: str, referer_url: str, origin_url: str = "", coo
             ydl_opts.pop('external_downloader_args', None)
             if os.path.exists(aria2_path) and not is_m3u8 and not is_audio_only:
                 ydl_opts['external_downloader'] = {'default': aria2_path}
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                info = ydl.extract_info(stream_url, download=True)
+                title = info.get('title', output_name)
+                merged_file = ydl.prepare_filename(info)
+        elif "curl" in err_msg.lower() or "55" in err_msg or "transporterror" in err_msg.lower():
+            if progress_callback:
+                progress_callback("🔄 <i>Đang chuyển sang socket tải native để khắc phục lỗi mạng...</i>")
+            ydl_opts.pop('impersonate', None)
+            ydl_opts.pop('extractor_args', None)
+            ydl_opts['net_backend'] = 'urllib'
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 info = ydl.extract_info(stream_url, download=True)
                 title = info.get('title', output_name)
