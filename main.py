@@ -47,6 +47,7 @@ import modules.sniffer_handlers
 import modules.cut
 import modules.admin
 import modules.antigravity
+import modules.crawler_handlers
 
 
 async def send_startup_notification():

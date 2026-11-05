@@ -7,6 +7,8 @@ from aiohttp import web
 import config
 import db
 from modules.core import user, bot
+from modules.crawler import crawler
+from modules.jobs import enqueue_download_job
 
 logger = logging.getLogger("MovieBot.API")
 
@@ -57,6 +59,105 @@ class MovieApiServer:
         self.app.router.add_get("/api/movies/{id}/stream", self.stream_movie)
         self.app.router.add_get("/api/movies/{id}/thumbnail", self.get_thumbnail)
         self.app.router.add_get("/api/stats", self.get_stats)
+        # External Movie API Endpoints (KKPhim)
+        self.app.router.add_get("/api/external/latest", self.get_external_latest)
+        self.app.router.add_get("/api/external/search", self.search_external)
+        self.app.router.add_get("/api/external/movie/{slug}", self.get_external_movie)
+        self.app.router.add_post("/api/external/download", self.download_external)
+
+    async def get_external_latest(self, request: web.Request):
+        page = int(request.query.get("page", 1))
+        items = await crawler.get_latest_movies(page=page)
+        response = web.json_response({"page": page, "items": items})
+        await handle_cors(request, response)
+        return response
+
+    async def search_external(self, request: web.Request):
+        keyword = request.query.get("q", "")
+        if not keyword:
+            response = web.json_response({"items": []})
+            await handle_cors(request, response)
+            return response
+        items = await crawler.search_movie(keyword)
+        response = web.json_response({"keyword": keyword, "items": items})
+        await handle_cors(request, response)
+        return response
+
+    async def get_external_movie(self, request: web.Request):
+        slug = request.match_info.get("slug")
+        if not slug:
+            response = web.json_response({"error": "Missing slug"}, status=400)
+            await handle_cors(request, response)
+            return response
+        detail = await crawler.get_movie_detail(slug)
+        if not detail:
+            response = web.json_response({"error": "Movie not found"}, status=404)
+            await handle_cors(request, response)
+            return response
+        response = web.json_response(detail)
+        await handle_cors(request, response)
+        return response
+
+    async def download_external(self, request: web.Request):
+        """Kích hoạt tải tập phim từ kho mở lưu vào Topic Movie 317 của Telegram"""
+        try:
+            body = await request.json()
+            slug = body.get("slug")
+            server_idx = int(body.get("server_idx", 0))
+            ep_idx = int(body.get("ep_idx", 0))
+
+            detail = await crawler.get_movie_detail(slug)
+            if not detail:
+                response = web.json_response({"success": False, "error": "Không tìm thấy phim"}, status=404)
+                await handle_cors(request, response)
+                return response
+
+            movie = detail.get("movie", {})
+            ep_info = crawler.extract_episode_m3u8(detail, server_idx=server_idx, ep_idx=ep_idx)
+            if not ep_info or not ep_info.get("link_m3u8"):
+                response = web.json_response({"success": False, "error": "Không tìm thấy link m3u8"}, status=404)
+                await handle_cors(request, response)
+                return response
+
+            clean_title = f"{movie.get('name', slug)} - {ep_info.get('ep_name', 'Tập 01')}"
+            selected = {
+                "url": ep_info["link_m3u8"],
+                "referer": "https://phimapi.com/",
+                "qualities": [movie.get("quality", "FHD")],
+                "file_size": 0,
+            }
+            task = {
+                "title": clean_title,
+                "page_url": f"https://phimapi.com/phim/{slug}",
+                "thumbnail": movie.get("thumb_url") or movie.get("poster_url"),
+            }
+
+            dest = db.get_topic_destinations()
+            target_chat_id = dest.get("movie_group_id") or dest.get("group_id") or config.CONTROL_GROUP_ID
+
+            # Tạo job đưa vào queue
+            asyncio.create_task(enqueue_download_job(
+                client=bot,
+                message=None,
+                task=task,
+                selected=selected,
+                idx=0,
+                quality=movie.get("quality", "FHD"),
+                reuse_message=False
+            ))
+
+            response = web.json_response({
+                "success": True,
+                "message": f"Đã thêm '{clean_title}' vào hàng đợi tải lên Telegram!",
+                "stream_url": ep_info["link_m3u8"]
+            })
+            await handle_cors(request, response)
+            return response
+        except Exception as e:
+            logger.error(f"[MovieAPI] Lỗi download_external: {e}")
+            response = web.json_response({"success": False, "error": str(e)}, status=500)
+            await handle_cors(request, response)
+            return response
 
     async def options_handler(self, request: web.Request):
         response = web.Response(status=200)

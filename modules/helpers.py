@@ -145,6 +145,8 @@ async def register_bot_commands(client: Client, scope_type: str = "default") -> 
     )
     commands = [
         BotCommand("menu", "🎬 Mở menu điều khiển & trợ giúp"),
+        BotCommand("find", "🔍 Tìm & tải phim từ kho phim 30.000 phim"),
+        BotCommand("phimmoi", "🔥 Xem top phim mới cập nhật hôm nay"),
         BotCommand("mode", "🔄 Đổi chế độ: Tải Phim hoặc Tải MP3"),
         BotCommand("queue", "📋 Xem tiến trình tải & hàng đợi"),
         BotCommand("cut", "✂️ Cắt đoạn video/audio (vd: /cut 10:00 25:00)"),
