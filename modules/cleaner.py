@@ -7,6 +7,7 @@ Handles:
 import re
 import time
 import asyncio
+import logging
 from pyrogram import Client, filters, raw, errors
 from pyrogram.types import Message
 
@@ -20,6 +21,8 @@ from modules.filters import (
     is_video_message,
     extract_tags_only_caption,
 )
+
+logger = logging.getLogger("MovieBot.Cleaner")
 
 
 def parse_del_args(text: str) -> tuple:
@@ -152,7 +155,8 @@ async def execute_delete_messages(client: Client, message: Message):
     Xóa tin nhắn linh hoạt tại chat/kênh hiện tại với hỗ trợ bộ lọc đa năng:
     - Loại: vid/text/photo/audio/media/bot/fwd
     - Thời lượng: <10p, >30m, <=15p...
-    - Số lượng: [N] hoặc all (quét tối đa 500 tin)
+    - Số lượng: [N] (hỗ trợ xóa hàng nghìn tin) hoặc all
+    - Tự động nhận diện và quét chuẩn xác trong Forum Topic hoặc toàn bộ Chat
     """
     text = (message.text or "").strip()
     msg_type, dur_op, dur_sec, dur_raw, count = parse_del_args(text)
@@ -163,6 +167,9 @@ async def execute_delete_messages(client: Client, message: Message):
 
     chat_id = message.chat.id
     topic_id = get_message_topic_id(message)
+
+    is_delete_all = (count == "all")
+    target_count = 5000 if is_delete_all else int(count)
 
     # Xây dựng mô tả bộ lọc để hiển thị cho người dùng
     filter_descs = []
@@ -181,61 +188,78 @@ async def execute_delete_messages(client: Client, message: Message):
         filter_descs.append(f"Thời lượng: <code>{dur_op} {dur_raw}</code>")
     if topic_id:
         filter_descs.append(f"Topic: <code>#{topic_id}</code>")
-    count_label = "Tất cả (tối đa 500)" if count == "all" else f"Tối đa {count} tin"
+    count_label = "Tất cả (tối đa 5000)" if is_delete_all else f"Tối đa {target_count} tin"
     filter_descs.append(f"Số lượng: <code>{count_label}</code>")
     filter_info = " | ".join(filter_descs)
 
     status_msg = await message.reply_text(f"⏳ Đang quét và lọc tin nhắn ({filter_info})...")
 
-    scan_limit = 500 if count == "all" else min(1000, max(int(count) * 6, 200))
+    # Giới hạn quét lịch sử: mở rộng tối đa để gom đủ số lượng tin yêu cầu
+    scan_limit = min(20000, max(target_count * 4, 3000)) if not is_delete_all else 8000
     trigger_msg_id = message.id
+    status_msg_id = status_msg.id
     matching_msg_ids = []
 
-    # Quét lịch sử: ưu tiên user client, fallback client (bot)
-    try:
-        async for m in user.get_chat_history(chat_id, limit=scan_limit):
-            if status_msg and m.id == status_msg.id:
-                continue
-            if m.id == trigger_msg_id:
-                continue
-            if check_message_matches(m, msg_type, dur_op, dur_sec, topic_id=topic_id):
-                matching_msg_ids.append(m.id)
-                if isinstance(count, int) and len(matching_msg_ids) >= count:
-                    break
-    except Exception:
-        matching_msg_ids.clear()
+    # 1. Quét tin nhắn: Nếu đang ở trong một Forum Topic, ưu tiên get_discussion_replies
+    # để lấy trực tiếp toàn bộ tin nhắn thuộc đúng topic đó mà không bị tin nhắn topic khác làm nghẽn
+    used_topic_replies = False
+    if topic_id is not None:
         try:
-            async for m in client.get_chat_history(chat_id, limit=scan_limit):
-                if status_msg and m.id == status_msg.id:
-                    continue
-                if m.id == trigger_msg_id:
+            async for m in user.get_discussion_replies(chat_id, topic_id, limit=scan_limit):
+                if m.id in (trigger_msg_id, status_msg_id):
                     continue
                 if check_message_matches(m, msg_type, dur_op, dur_sec, topic_id=topic_id):
                     matching_msg_ids.append(m.id)
-                    if isinstance(count, int) and len(matching_msg_ids) >= count:
+                    if not is_delete_all and len(matching_msg_ids) >= target_count:
                         break
-        except Exception as e:
-            await status_msg.edit_text(f"❌ Không thể đọc lịch sử tin nhắn: {e}")
+            used_topic_replies = True
+        except Exception as e_disc:
+            logger.warning(f"[Del] get_discussion_replies không khả dụng: {e_disc}. Chuyển sang get_chat_history...")
+
+    # 2. Quét bằng get_chat_history (nếu không dùng được topic replies hoặc chat không chia topic)
+    if not used_topic_replies:
+        try:
+            async for m in user.get_chat_history(chat_id, limit=scan_limit):
+                if m.id in (trigger_msg_id, status_msg_id):
+                    continue
+                if check_message_matches(m, msg_type, dur_op, dur_sec, topic_id=topic_id):
+                    matching_msg_ids.append(m.id)
+                    if not is_delete_all and len(matching_msg_ids) >= target_count:
+                        break
+        except Exception as e_hist:
+            logger.error(f"[Del] Lỗi get_chat_history: {e_hist}")
+            try:
+                await status_msg.edit_text(f"❌ Không thể đọc lịch sử tin nhắn: {e_hist}")
+            except Exception:
+                pass
             return
 
     # Nếu người dùng reply trực tiếp vào 1 tin nhắn và dùng /del (không có bộ lọc phức tạp)
     if not msg_type and not dur_sec and count == 1 and message.reply_to_message:
         replied_id = message.reply_to_message.id
-        if replied_id != status_msg.id and replied_id not in matching_msg_ids:
+        if replied_id not in (status_msg_id, trigger_msg_id) and replied_id not in matching_msg_ids:
             matching_msg_ids.insert(0, replied_id)
 
     if not matching_msg_ids:
-        final_msg = await status_msg.edit_text(f"ℹ️ Không tìm thấy tin nhắn nào thỏa mãn bộ lọc:\n{filter_info}")
+        try:
+            final_msg = await status_msg.edit_text(f"ℹ️ Không tìm thấy tin nhắn nào thỏa mãn bộ lọc:\n{filter_info}")
+            asyncio.create_task(auto_delete_message(final_msg, delay_seconds=6))
+        except Exception:
+            pass
         try:
             await message.delete()
         except Exception:
             pass
-        asyncio.create_task(auto_delete_message(final_msg, delay_seconds=6))
         return
 
-    all_to_delete = list(matching_msg_ids)
-    if trigger_msg_id not in all_to_delete and trigger_msg_id != status_msg.id:
-        all_to_delete.append(trigger_msg_id)
+    # Gom các tin nhắn cần xóa (bảo đảm không xóa nhầm status_msg trước khi hoàn tất)
+    all_to_delete = [mid for mid in matching_msg_ids if mid not in (status_msg_id, trigger_msg_id)]
+    all_to_delete.append(trigger_msg_id)
+
+    try:
+        await status_msg.edit_text(f"🗑 Đã tìm thấy {len(matching_msg_ids)} tin nhắn thỏa mãn. Đang tiến hành xóa...")
+    except Exception:
+        pass
 
     deleted_total = 0
     chunk_size = 100
@@ -243,26 +267,36 @@ async def execute_delete_messages(client: Client, message: Message):
         chunk = all_to_delete[i:i + chunk_size]
         success = False
         try:
-            await user.delete_messages(chat_id=chat_id, message_ids=chunk)
-            deleted_total += len([mid for mid in chunk if mid in matching_msg_ids])
+            res = await user.delete_messages(chat_id=chat_id, message_ids=chunk)
+            num = res if isinstance(res, int) and res > 0 else len([mid for mid in chunk if mid in matching_msg_ids])
+            deleted_total += num
             success = True
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning(f"[Del] user.delete_messages thất bại: {e}")
 
         if not success:
             try:
-                await client.delete_messages(chat_id=chat_id, message_ids=chunk)
-                deleted_total += len([mid for mid in chunk if mid in matching_msg_ids])
+                res = await client.delete_messages(chat_id=chat_id, message_ids=chunk)
+                num = res if isinstance(res, int) and res > 0 else len([mid for mid in chunk if mid in matching_msg_ids])
+                deleted_total += num
             except Exception as e:
-                print(f"[Del Error] {e}", flush=True)
+                logger.error(f"[Del] client.delete_messages thất bại: {e}")
 
-        await asyncio.sleep(0.3)
+        await asyncio.sleep(0.15)
 
-    final_msg = await status_msg.edit_text(
+    final_text = (
         f"🗑 <b>Đã xóa thành công {deleted_total} tin nhắn!</b>\n"
         f"🔍 <b>Bộ lọc:</b> {filter_info}"
     )
-    asyncio.create_task(auto_delete_message(final_msg, delay_seconds=5))
+    try:
+        final_msg = await status_msg.edit_text(final_text)
+        asyncio.create_task(auto_delete_message(final_msg, delay_seconds=8))
+    except Exception:
+        try:
+            final_msg = await message.reply_text(final_text)
+            asyncio.create_task(auto_delete_message(final_msg, delay_seconds=8))
+        except Exception:
+            pass
 
 
 CLEAN_SOURCE_HELP_TEXT = (
