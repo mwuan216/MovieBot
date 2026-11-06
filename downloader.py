@@ -56,17 +56,51 @@ from modules.utils import (
 
 
 def get_media_duration(file_path: str) -> float:
-    """Lấy thời lượng video bằng FFprobe"""
-    cmd = [
-        config.FFPROBE_PATH, "-v", "error", "-show_entries",
-        "format=duration", "-of", "default=noprint_wrappers=1:nokey=1",
-        file_path
-    ]
-    try:
-        result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        return float(result.stdout.strip())
-    except Exception:
+    """Lấy thời lượng video bằng FFprobe với cơ chế fallback đa tầng chuẩn xác"""
+    if not file_path or not os.path.exists(file_path):
         return 0.0
+
+    # 1. Kiểm tra format duration
+    try:
+        cmd = [
+            config.FFPROBE_PATH, "-v", "error", "-show_entries",
+            "format=duration", "-of", "default=noprint_wrappers=1:nokey=1",
+            file_path
+        ]
+        result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=15)
+        raw_val = result.stdout.strip()
+        if raw_val and raw_val != "N/A":
+            dur = float(raw_val)
+            if dur > 0:
+                return dur
+    except Exception:
+        pass
+
+    # 2. Kiểm tra stream duration (cho video HLS/fMP4 không có format header)
+    try:
+        cmd2 = [
+            config.FFPROBE_PATH, "-v", "error", "-select_streams", "v:0",
+            "-show_entries", "stream=duration", "-of", "default=noprint_wrappers=1:nokey=1",
+            file_path
+        ]
+        result2 = subprocess.run(cmd2, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=15)
+        raw_val2 = result2.stdout.strip()
+        if raw_val2 and raw_val2 != "N/A":
+            dur2 = float(raw_val2)
+            if dur2 > 0:
+                return dur2
+    except Exception:
+        pass
+
+    # 3. Fallback qua get_video_metadata
+    try:
+        dur3, _, _ = get_video_metadata(file_path)
+        if dur3 > 0:
+            return float(dur3)
+    except Exception:
+        pass
+
+    return 0.0
 
 
 def get_video_metadata(file_path: str) -> tuple:
@@ -228,6 +262,15 @@ def clean_and_tag_title(raw_title: str, source_url: str = "", quality: str = Non
         else:
             tags.append(f"#p{quality.lower().replace('p', '')}")
 
+    # 4. Trích xuất mã TMDB nếu có trong tiêu đề hoặc URL nguồn
+    tmdb_match = re.search(r'\btmdb[-_: ]?(\d+)\b', raw_title, re.IGNORECASE)
+    if not tmdb_match and source_url:
+        tmdb_match = re.search(r'\btmdb[-_: ]?(\d+)\b', source_url, re.IGNORECASE)
+    if tmdb_match:
+        tmdb_id_val = tmdb_match.group(1)
+        if tmdb_id_val and tmdb_id_val != "0":
+            tags.append(f"#tmdb_{tmdb_id_val}")
+
     hashtags_str = ' '.join(dict.fromkeys(tags))
     return final_title, hashtags_str
 
@@ -364,17 +407,18 @@ def ensure_streamable_mp4(file_path: str, progress_callback=None) -> str:
             target_mp4
         ]
         try:
-            res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
+            res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=180)
             if res.returncode == 0 and os.path.exists(target_mp4) and os.path.getsize(target_mp4) > 0:
                 try:
-                    os.remove(file_path)
-                except Exception:
-                    pass
-                try:
-                    os.rename(target_mp4, file_path)
+                    os.replace(target_mp4, file_path)
                     return file_path
                 except Exception:
-                    return target_mp4
+                    try:
+                        os.remove(file_path)
+                        os.rename(target_mp4, file_path)
+                        return file_path
+                    except Exception:
+                        return target_mp4
         except Exception:
             pass
         return file_path
@@ -414,10 +458,15 @@ def ensure_streamable_mp4(file_path: str, progress_callback=None) -> str:
         res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=600)
         if res.returncode == 0 and os.path.exists(target_mp4) and os.path.getsize(target_mp4) > 0:
             try:
-                os.remove(file_path)
+                os.replace(target_mp4, file_path)
+                return file_path
             except Exception:
-                pass
-            return target_mp4
+                try:
+                    os.remove(file_path)
+                    os.rename(target_mp4, file_path)
+                    return file_path
+                except Exception:
+                    return target_mp4
     except Exception:
         pass
 
@@ -426,36 +475,84 @@ def ensure_streamable_mp4(file_path: str, progress_callback=None) -> str:
 
 def split_video_into_parts(file_path: str, output_dir: str = config.DOWNLOAD_DIR) -> list:
     """
-    Chia nhỏ video nếu vượt quá 1.95GB (giới hạn Telegram).
-    Sử dụng -avoid_negative_ts make_zero và -movflags +faststart để đảm bảo mọi part đều stream mượt.
+    Chia nhỏ video nếu vượt quá 1.95GB (giới hạn an toàn Telegram).
+    Sử dụng FFmpeg segment muxer chuẩn xác, chia theo keyframe và faststart để mọi part đều stream mượt.
     """
+    if not file_path or not os.path.exists(file_path):
+        return [file_path] if file_path else []
+
     file_size = os.path.getsize(file_path)
-    total_duration = get_media_duration(file_path)
-    if total_duration <= 0:
+    if file_size <= config.MAX_SAFE_BYTES:
         return [file_path]
 
-    num_parts = int(file_size // config.MAX_SAFE_BYTES) + 1
-    segment_duration = total_duration / num_parts
-    base_name = os.path.splitext(os.path.basename(file_path))[0]
-    part_files = []
+    total_duration = get_media_duration(file_path)
+    target_part_bytes = config.MAX_SAFE_BYTES  # ~1.90 GB
 
-    for i in range(num_parts):
-        start_time = i * segment_duration
-        part_name = os.path.join(output_dir, f"{base_name}_Part{i+1}.mp4")
-        cmd = [
-            config.FFMPEG_PATH, "-y",
-            "-ss", str(start_time),
-            "-i", file_path,
-            "-t", str(segment_duration),
-            "-avoid_negative_ts", "make_zero",
-            "-c", "copy",
-            "-movflags", "+faststart",
-            part_name
-        ]
-        subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        if os.path.exists(part_name):
-            part_files.append(part_name)
-    return part_files if part_files else [file_path]
+    num_parts = max(2, int(file_size // target_part_bytes) + 1)
+    if total_duration > 0:
+        segment_duration = max(30, int(total_duration / num_parts))
+    else:
+        # Ước lượng dựa trên kích thước file nếu không đo được thời lượng
+        segment_duration = 1800  # 30 phút mỗi phân đoạn
+
+    base_name = os.path.splitext(os.path.basename(file_path))[0]
+    out_pattern = os.path.join(output_dir, f"{base_name}_Part%02d.mp4")
+
+    # Dọn dẹp các part cũ nếu có từ lần chạy trước
+    old_parts = glob.glob(os.path.join(output_dir, f"{base_name}_Part*.mp4"))
+    for op in old_parts:
+        try:
+            os.remove(op)
+        except Exception:
+            pass
+
+    cmd = [
+        config.FFMPEG_PATH, "-y",
+        "-i", file_path,
+        "-c", "copy",
+        "-map", "0",
+        "-f", "segment",
+        "-segment_time", str(segment_duration),
+        "-reset_timestamps", "1",
+        "-movflags", "+faststart",
+        out_pattern
+    ]
+
+    try:
+        res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=600)
+        created_parts = sorted(glob.glob(os.path.join(output_dir, f"{base_name}_Part*.mp4")))
+        valid_parts = [p for p in created_parts if os.path.exists(p) and os.path.getsize(p) > 1024]
+
+        if valid_parts and len(valid_parts) > 1:
+            return valid_parts
+    except Exception:
+        pass
+
+    # Fallback 2: Nếu segment muxer với -c copy không chia được, thử cắt từng phân đoạn
+    try:
+        part_files = []
+        seg_dur = total_duration / num_parts if total_duration > 0 else 1800
+        for i in range(num_parts):
+            start_t = i * seg_dur
+            p_name = os.path.join(output_dir, f"{base_name}_Part{i+1}.mp4")
+            c = [
+                config.FFMPEG_PATH, "-y",
+                "-ss", str(start_t),
+                "-i", file_path,
+                "-t", str(seg_dur),
+                "-c", "copy",
+                "-movflags", "+faststart",
+                p_name
+            ]
+            subprocess.run(c, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=300)
+            if os.path.exists(p_name) and os.path.getsize(p_name) > 1024:
+                part_files.append(p_name)
+        if len(part_files) > 1:
+            return part_files
+    except Exception:
+        pass
+
+    return [file_path]
 
 
 def prepare_trimmed_hls_playlist(stream_url: str, headers: dict, start_sec: float, end_sec: float,
@@ -1014,10 +1111,13 @@ def download_stream(stream_url: str, referer_url: str, origin_url: str = "", coo
             progress_callback("✂️ <b>File vượt 1.95GB! Đang tự động chia nhỏ (FFmpeg)...</b>")
         split_files = split_video_into_parts(merged_file, download_dir)
 
-        try:
-            os.remove(merged_file)
-        except Exception:
-            pass
+        # CHỈ xóa file gốc KHI VÀ CHỈ KHI chia nhỏ thực sự thành công thành >= 2 part hợp lệ
+        if split_files and len(split_files) > 1 and merged_file not in split_files:
+            if all(os.path.exists(p) and os.path.getsize(p) > 1024 for p in split_files):
+                try:
+                    os.remove(merged_file)
+                except Exception:
+                    pass
         return split_files, title
     else:
         return [merged_file], title

@@ -51,7 +51,8 @@ class DownloadJob:
                  quality: str = None, page_title: str = None, page_url: str = None,
                  thumb_url: str = None, is_audio_only: bool = False,
                  trim_start: str = None, trim_end: str = None,
-                 part_index: int = 1, total_parts: int = 1):
+                 part_index: int = 1, total_parts: int = 1,
+                 crawler_meta: dict = None):
         self.job_id = job_id
         self.chat_id = chat_id
         self.status_msg = status_msg
@@ -65,6 +66,7 @@ class DownloadJob:
         self.trim_end = trim_end
         self.part_index = part_index
         self.total_parts = total_parts
+        self.crawler_meta = crawler_meta or {}
         self.created_at = time.time()
         self.download_started_at = None
         self.download_ended_at = None
@@ -88,11 +90,12 @@ class DownloadJob:
 
 
 class UploadTracker:
-    def __init__(self, message: Message, job_id: int, cancel_check=None, dest_title: str = "Saved Messages", is_audio: bool = False):
+    def __init__(self, message: Message, job_id: int, cancel_check=None, dest_title: str = "Saved Messages", is_audio: bool = False, engine_name: str = ""):
         self.message = message
         self.job_id = job_id
         self.dest_title = dest_title
         self.is_audio = is_audio
+        self.engine_name = engine_name
         self.last_update = 0.0
         self.last_bytes = 0
         self.cancel_check = cancel_check
@@ -142,10 +145,11 @@ class UploadTracker:
         if not self.message:
             return
 
+        eng_tag = f" [{self.engine_name}]" if self.engine_name else ""
         if current >= total and total > 0:
-            header_text = f"⚡ <b>[Job #{self.job_id}] Đã truyền đủ dữ liệu, đang hoàn tất gửi media lên {self.dest_title}...</b>"
+            header_text = f"⚡ <b>[Job #{self.job_id}] Đã truyền đủ dữ liệu, đang hoàn tất gửi media lên {self.dest_title}{eng_tag}...</b>"
         else:
-            header_text = f"{media_icon} <b>[Job #{self.job_id}] Đang tải {media_label} lên {self.dest_title}...</b>"
+            header_text = f"{media_icon} <b>[Job #{self.job_id}] Đang tải {media_label} lên {self.dest_title}{eng_tag}...</b>"
 
         edit_text_content = (
             f"{header_text}\n"
@@ -344,7 +348,8 @@ async def enqueue_download_job(client: Client, message: Message, task: dict, sel
         trim_start=trim_start,
         trim_end=trim_end,
         part_index=part_index,
-        total_parts=total_parts
+        total_parts=total_parts,
+        crawler_meta=task.get("crawler_meta") or selected.get("crawler_meta")
     )
     ALL_JOBS[job_id] = job
 
@@ -545,6 +550,22 @@ async def run_pipeline_job(job: DownloadJob):
             source_url = job.page_url or job.stream_info.get("referer") or job.stream_info.get("url")
             clean_title, hashtags = clean_and_tag_title(final_title, source_url, job.quality)
 
+            # Bổ sung hashtag TMDB nếu có từ crawler_meta hoặc title
+            tmdb_raw = job.crawler_meta.get("tmdb_id") or job.crawler_meta.get("tmdb")
+            tmdb_id = None
+            if isinstance(tmdb_raw, dict):
+                tmdb_id = tmdb_raw.get("id")
+            elif tmdb_raw:
+                tmdb_id = str(tmdb_raw).strip()
+            if not tmdb_id and job.page_title:
+                m_tmdb = re.search(r'\btmdb[-_: ]?(\d+)\b', job.page_title, re.IGNORECASE)
+                if m_tmdb:
+                    tmdb_id = m_tmdb.group(1)
+            if tmdb_id and str(tmdb_id).lower() not in ("none", "null", "0", ""):
+                tmdb_tag = f"#tmdb_{tmdb_id}"
+                if tmdb_tag not in hashtags:
+                    hashtags = f"{hashtags} {tmdb_tag}".strip()
+
             if job.trim_start and job.trim_end:
                 if job.total_parts > 1:
                     clean_title = f"{clean_title} [Đoạn {job.part_index}/{job.total_parts}]"
@@ -555,7 +576,34 @@ async def run_pipeline_job(job: DownloadJob):
                     raise DownloadCancelledException()
 
                 part_suffix = f" (Part {idx}/{total_parts})" if total_parts > 1 else ""
-                tracker = UploadTracker(job.status_msg, job_id=job.job_id, cancel_check=is_cancelled, dest_title=dest_title, is_audio=job.is_audio_only)
+
+                chosen_engine = db.get_uploader_engine()
+                if str(target_dest).lower() == "me":
+                    uploader = user
+                    engine_name = "Userbot"
+                elif chosen_engine == "user":
+                    uploader = user
+                    engine_name = "Userbot"
+                else:
+                    uploader = bot
+                    engine_name = "Bot Engine"
+
+                cur_size = os.path.getsize(file_path) if os.path.exists(file_path) else 0
+                # Tự động bảo vệ: Nếu file > 2000MB mà đang chọn Bot, tự động switch sang Userbot (vì Bot Telegram chỉ tải tối đa 2GB)
+                if uploader == bot and cur_size > 2000 * 1024 * 1024:
+                    if user and getattr(user, "is_connected", False):
+                        logger.warning(f"File {file_path} ({format_bytes(cur_size)}) vượt ngưỡng Bot (2GB). Tự động chuyển sang Userbot...")
+                        uploader = user
+                        engine_name = "Userbot"
+
+                tracker = UploadTracker(
+                    job.status_msg,
+                    job_id=job.job_id,
+                    cancel_check=is_cancelled,
+                    dest_title=dest_title,
+                    is_audio=job.is_audio_only,
+                    engine_name=engine_name
+                )
 
                 if job.is_audio_only:
                     duration = int(get_media_duration(file_path) or 0)
@@ -587,34 +635,45 @@ async def run_pipeline_job(job: DownloadJob):
                     if target_thread_id is not None:
                         upload_kwargs["reply_to_message_id"] = target_thread_id
 
-                    cur_size = os.path.getsize(file_path) if os.path.exists(file_path) else 0
+                    if not os.path.exists(file_path) or os.path.getsize(file_path) == 0:
+                        raise FileNotFoundError(f"File video không tồn tại trên đĩa hoặc rỗng trước khi upload: {file_path}")
+
+                    cur_size = os.path.getsize(file_path)
                     upload_timeout = max(900, min(2700, int(cur_size / (500 * 1024)) + 300))
 
-                    uploader = user if str(target_dest).lower() == "me" else bot
+                    secondary_uploader = None
+                    if str(target_dest).lower() != "me":
+                        secondary_uploader = user if uploader == bot else bot
+
                     try:
                         await asyncio.wait_for(uploader.send_audio(**upload_kwargs), timeout=upload_timeout)
                     except asyncio.TimeoutError:
                         raise TimeoutError(f"Upload audio bị quá thời gian cho phép ({upload_timeout}s)")
                     except Exception as e:
-                        if uploader == bot and str(target_dest).lower() != "me":
-                            logger.warning(f"Bot upload audio thất bại: {e}. Thử fallback qua Userbot...")
+                        fallback_done = False
+                        if secondary_uploader is not None:
+                            sec_name = "Userbot" if secondary_uploader == user else "Bot Engine"
+                            logger.warning(f"{engine_name} upload audio thất bại: {e}. Thử fallback qua {sec_name}...")
                             try:
-                                await asyncio.wait_for(user.send_audio(**upload_kwargs), timeout=upload_timeout)
-                            except Exception as ue:
+                                await asyncio.wait_for(secondary_uploader.send_audio(**upload_kwargs), timeout=upload_timeout)
+                                fallback_done = True
+                            except Exception as se:
                                 if "reply_to_message_id" in upload_kwargs:
                                     upload_kwargs.pop("reply_to_message_id", None)
-                                    await asyncio.wait_for(user.send_audio(**upload_kwargs), timeout=upload_timeout)
+                                    await asyncio.wait_for(secondary_uploader.send_audio(**upload_kwargs), timeout=upload_timeout)
+                                    fallback_done = True
                                 else:
-                                    raise ue
-                        elif "reply_to_message_id" in upload_kwargs:
-                            logger.warning(f"Lỗi gửi audio vào topic #{target_thread_id}: {e}. Thử gửi trực tiếp vào nhóm...")
-                            upload_kwargs.pop("reply_to_message_id", None)
-                            try:
-                                await asyncio.wait_for(uploader.send_audio(**upload_kwargs), timeout=upload_timeout)
-                            except asyncio.TimeoutError:
-                                raise TimeoutError(f"Upload audio bị quá thời gian cho phép ({upload_timeout}s)")
-                        else:
-                            raise
+                                    raise se
+                        if not fallback_done:
+                            if "reply_to_message_id" in upload_kwargs:
+                                logger.warning(f"Lỗi gửi audio vào topic #{target_thread_id}: {e}. Thử gửi trực tiếp vào nhóm...")
+                                upload_kwargs.pop("reply_to_message_id", None)
+                                try:
+                                    await asyncio.wait_for(uploader.send_audio(**upload_kwargs), timeout=upload_timeout)
+                                except asyncio.TimeoutError:
+                                    raise TimeoutError(f"Upload audio bị quá thời gian cho phép ({upload_timeout}s)")
+                            else:
+                                raise
                 else:
                     duration, width, height = get_video_metadata(file_path)
                     if not created_thumb:
@@ -645,42 +704,73 @@ async def run_pipeline_job(job: DownloadJob):
                     if target_thread_id is not None:
                         upload_kwargs["reply_to_message_id"] = target_thread_id
 
-                    cur_size = os.path.getsize(file_path) if os.path.exists(file_path) else 0
+                    if not os.path.exists(file_path) or os.path.getsize(file_path) == 0:
+                        raise FileNotFoundError(f"File video không tồn tại trên đĩa hoặc rỗng trước khi upload: {file_path}")
+
+                    cur_size = os.path.getsize(file_path)
                     upload_timeout = max(900, min(2700, int(cur_size / (500 * 1024)) + 300))
 
-                    uploader = user if str(target_dest).lower() == "me" else bot
+                    secondary_uploader = None
+                    if str(target_dest).lower() != "me":
+                        secondary_uploader = user if uploader == bot else bot
+
                     try:
                         await asyncio.wait_for(uploader.send_video(**upload_kwargs), timeout=upload_timeout)
                     except asyncio.TimeoutError:
                         raise TimeoutError(f"Upload video bị quá thời gian cho phép ({upload_timeout}s)")
                     except Exception as e:
-                        if uploader == bot and str(target_dest).lower() != "me":
-                            logger.warning(f"Bot upload video thất bại: {e}. Thử fallback qua Userbot...")
+                        fallback_done = False
+                        if secondary_uploader is not None:
+                            sec_name = "Userbot" if secondary_uploader == user else "Bot Engine"
+                            logger.warning(f"{engine_name} upload video thất bại: {e}. Thử fallback qua {sec_name}...")
                             try:
-                                await asyncio.wait_for(user.send_video(**upload_kwargs), timeout=upload_timeout)
-                            except Exception as ue:
+                                await asyncio.wait_for(secondary_uploader.send_video(**upload_kwargs), timeout=upload_timeout)
+                                fallback_done = True
+                            except Exception as se:
                                 if "reply_to_message_id" in upload_kwargs:
                                     upload_kwargs.pop("reply_to_message_id", None)
-                                    await asyncio.wait_for(user.send_video(**upload_kwargs), timeout=upload_timeout)
+                                    await asyncio.wait_for(secondary_uploader.send_video(**upload_kwargs), timeout=upload_timeout)
+                                    fallback_done = True
                                 else:
-                                    raise ue
-                        elif "reply_to_message_id" in upload_kwargs:
-                            logger.warning(f"Lỗi gửi video vào topic #{target_thread_id}: {e}. Thử gửi trực tiếp vào nhóm...")
-                            upload_kwargs.pop("reply_to_message_id", None)
-                            try:
-                                await asyncio.wait_for(uploader.send_video(**upload_kwargs), timeout=upload_timeout)
-                            except asyncio.TimeoutError:
-                                raise TimeoutError(f"Upload video bị quá thời gian cho phép ({upload_timeout}s)")
-                        else:
-                            raise
+                                    raise se
+                        if not fallback_done:
+                            if "reply_to_message_id" in upload_kwargs:
+                                logger.warning(f"Lỗi gửi video vào topic #{target_thread_id}: {e}. Thử gửi trực tiếp vào nhóm...")
+                                upload_kwargs.pop("reply_to_message_id", None)
+                                try:
+                                    await asyncio.wait_for(uploader.send_video(**upload_kwargs), timeout=upload_timeout)
+                                except asyncio.TimeoutError:
+                                    raise TimeoutError(f"Upload video bị quá thời gian cho phép ({upload_timeout}s)")
+                            else:
+                                raise
 
             job.state = "COMPLETED"
             job.completed_at = time.time()
             total_bytes_downloaded = sum(os.path.getsize(fp) for fp in file_paths if os.path.exists(fp))
             try:
                 db.record_download(job.chat_id, clean_title, total_bytes_downloaded)
-            except Exception:
-                pass
+                c_meta = getattr(job, "crawler_meta", {}) or {}
+                s_url = source_url or ""
+                s_hash = db.compute_stream_hash(s_url)
+                item_id = c_meta.get("item_id") or (
+                    db.compute_item_id(c_meta.get("source", ""), c_meta.get("slug", ""), c_meta.get("server_name", ""), c_meta.get("ep_name", ""))
+                    if c_meta else f"url:{s_hash}"
+                )
+                db.record_downloaded_item(
+                    item_id=item_id,
+                    title=clean_title,
+                    source=c_meta.get("source", ""),
+                    slug=c_meta.get("slug", ""),
+                    server_name=c_meta.get("server_name", ""),
+                    ep_name=c_meta.get("ep_name", ""),
+                    ep_slug=c_meta.get("ep_slug", ""),
+                    stream_url=s_url,
+                    stream_hash=s_hash,
+                    file_size_bytes=total_bytes_downloaded,
+                    target_dest=str(target_dest)
+                )
+            except Exception as e:
+                logger.debug(f"Lỗi lưu vết tập phim tải: {e}")
 
             size_text = format_bytes(total_bytes_downloaded)
 

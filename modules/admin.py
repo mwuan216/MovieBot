@@ -96,35 +96,48 @@ async def user_cmd_get_id(client: Client, message: Message):
 
 
 HELP_TEXT = (
-    "🎬 <b>BOT DOWNLOAD VIDEO TELEGRAM PRO (DUAL-ENGINE)</b> 🚀\n"
+    "🎬 <b>MOVIEBOT PRO — BẢNG ĐIỀU KHIỂN TRỰC QUAN</b> 🚀\n"
     "──────────────────────\n"
-    "💡 <b>Tính năng mới nâng cấp:</b>\n"
-    "1️⃣ <b>Tải song song 2 luồng:</b> Tối ưu tốc độ, chống nghẽn đĩa và upload tuần tự.\n"
-    "2️⃣ <b>Poster xịn & Hashtags:</b> Tự động lấy poster bìa gốc làm thumbnail, lọc sạch tiêu đề và gắn #Hashtag tìm kiếm.\n"
-    "3️⃣ <b>Tách Audio MP3:</b> Bấm nút <code>🎵 MP3</code> dưới luồng để chỉ tải âm thanh 192k.\n"
-    "4️⃣ <b>Chọn đoạn muốn tải (Video dài):</b> Bấm nút <code>✂️ Chọn đoạn</code> hoặc lệnh <code>/cut &lt;start&gt; &lt;end&gt;</code> (vd: <code>/cut 10:00 25:00</code>). Tải trực tiếp phân đoạn từ server, <b>tránh download cả video dài nhiều tiếng</b>!\n"
-    "5️⃣ <b>Tùy chọn nơi lưu:</b> Lưu vào Saved Messages hoặc Kênh riêng với <code>/dest</code>.\n"
-    "6️⃣ <b>Tăng tốc Aria2c:</b> Tải đa luồng phân đoạn bứt phá băng thông.\n"
-    "7️⃣ <b>Kho Cookie Vault:</b> Gửi file <code>cookies.txt</code> hoặc lệnh <code>/set_cookie</code> để vượt rào.\n"
+    "✨ <b>TƯƠNG TÁC HOÀN TOÀN BẰNG GIAO DIỆN BUTTON (KHÔNG CẦN GÕ LỆNH):</b>\n\n"
+    "• 🔍 <b>Tìm phim nhanh:</b> Bấm nút và gửi trực tiếp tên phim (tự động nhận diện)\n"
+    "• 🎛 <b>Studio Lọc Phim:</b> Bộ lọc kết hợp Năm + Quốc gia + Thể loại + Nguồn API\n"
+    "• 🔥 <b>Phim mới hot:</b> Duyệt danh sách phim mới nhất, xem tập & tải trực tiếp\n"
+    "• ⚡ <b>Công tắc chuyển đổi 1 chạm:</b>\n"
+    "   ↳ Chế độ tải: <code>Tuần tự (1 job)</code> ⮀ <code>Song song (2 job)</code>\n"
+    "   ↳ Bộ Uploader: <code>Bot Engine (~8MB/s)</code> ⮀ <code>Userbot cá nhân</code>\n"
+    "   ↳ Nguồn phim: <code>KKPhim (Khuyên dùng)</code> ⮀ <code>VSMov (Đa chất lượng)</code>\n"
+    "   ↳ Định dạng tải: <code>Tải Video (Phim)</code> ⮀ <code>Tải Nhạc (MP3)</code>\n"
+    "• 🔄 <b>Đồng bộ phim (Sync):</b> Tùy chọn giữ nguyên bài viết hoặc chỉ giữ lại tag\n"
+    "• 📋 <b>Quản lý Hàng đợi:</b> Xem tiến trình tải, hủy từng job hoặc hủy tất cả bằng nút\n"
+    "• 🎯 <b>Nơi lưu trữ:</b> 1 chạm chuyển đổi giữa Saved Messages hoặc Group Cloud\n"
     "──────────────────────\n"
-    "🛠 <b>Lệnh nhanh:</b>\n"
-    "🎬 <code>/mode [movie|mp3]</code> — Chuyển chế độ Tải Phim hoặc Tải Nhạc MP3\n"
-    "✂️ <code>/cut [start] [end]</code> — Chọn đoạn tải (tránh tải cả video dài)\n"
-    "📋 <code>/queue</code> — Xem tiến trình và hàng đợi\n"
-    "🎯 <code>/dest [id|me]</code> — Cài đặt nơi lưu video\n"
-    "🍪 <code>/cookies</code> — Quản lý kho Cookie\n"
-    "🛑 <code>/cancel_1</code> — Hủy Job #1 (hoặc bấm nút dưới tin nhắn)\n"
-    "🛑 <code>/cancel_all</code> — Hủy toàn bộ hàng đợi\n"
-    "📊 <code>/status</code> — Thống kê VPS & Ổ cứng\n"
-    "🗑 <code>/del [số_lượng|all] [loại] [thời_lượng]</code> — Xóa tin nhắn linh hoạt (vd: <code>/del vid &lt;10p</code>, <code>/del text all</code>, <code>/del 20</code>)\n"
-    "🧹 <code>/clean</code> — Dọn file tạm\n"
-    "📜 <code>/log [số_dòng|file]</code> — Xem trực tiếp hoặc tải 500 dòng log gần nhất\n"
-    "⚙️ <code>/source</code> — Quản lý Referer chống chặn\n"
-    "🔄 <code>/sync &lt;link|id|@kênh&gt; [từ_khóa] [&gt;15p] [số_lượng]</code> — Đồng bộ/copy phim từ Kênh/Group ➔ Topic Movie\n"
-    "⌨️ <code>/set_commands [private|default]</code> — Đồng bộ menu lệnh (dùng <code>private</code> để nhóm không hiện @bot)\n"
-    "🗑 <code>/del_commands</code> — Xóa danh sách menu lệnh nhanh khỏi Telegram\n"
-    "🧠 <code>/anti &lt;prompt&gt;</code> — Ra lệnh cho Antigravity AI code trực tiếp trên VPS\n"
+    "👇 <i>Chạm vào các nút bấm bên dưới để điều khiển ngay:</i>"
 )
+
+
+def build_dest_inline_markup() -> InlineKeyboardMarkup:
+    """Nút bấm chọn nhanh nơi lưu trữ trực quan - Không cần gõ lệnh"""
+    cur_dest = db.get_upload_destination()
+    is_me = (cur_dest == "me")
+    badge_me = "🔘 " if is_me else "⚪ "
+    badge_cloud = "🔘 " if not is_me else "⚪ "
+
+    topics = db.get_topic_destinations()
+    m_gid = topics.get("movie_group_id") or topics.get("group_id") or ""
+
+    buttons = [
+        [
+            InlineKeyboardButton(f"{badge_me}Lưu vào Saved Messages ('me')", callback_data="dest_set:me")
+        ]
+    ]
+    if m_gid:
+        buttons.append([
+            InlineKeyboardButton(f"{badge_cloud}Lưu về Group Cloud ({m_gid})", callback_data="dest_set:group")
+        ])
+    buttons.append([
+        InlineKeyboardButton("🔙 Quay lại Menu chính", callback_data="menu_help")
+    ])
+    return InlineKeyboardMarkup(buttons)
 
 
 def generate_dest_text() -> str:
@@ -147,13 +160,31 @@ def generate_dest_text() -> str:
         f"{topic_info}"
         f"📍 <b>Chế độ mặc định chung:</b> {dest_label}\n"
         f"──────────────────────\n"
-        f"💡 <b>Lệnh cấu hình:</b>\n"
-        f"• Lưu vào Saved Messages: <code>/dest me</code>\n"
-        f"• Đổi Topic Movie: <code>/dest movie &lt;topic_id&gt;</code>\n"
-        f"• Đổi Topic MP3: <code>/dest mp3 &lt;topic_id&gt;</code>\n"
-        f"• Đổi Group Cloud: <code>/dest group &lt;group_id&gt;</code>\n\n"
-        f"<i>(Lưu ý: Userbot của bạn phải là thành viên/admin của nhóm để có quyền gửi file)</i>"
+        f"👇 <i>Bấm nút bên dưới để chuyển nhanh nơi lưu trữ:</i>"
     )
+
+@bot.on_callback_query(filters.regex(r"^dest_set:(me|group)$"))
+async def cb_dest_set_quick(client: Client, query: CallbackQuery):
+    choice = query.matches[0].group(1)
+    if choice == "me":
+        db.set_upload_destination("me")
+        await query.answer("✅ Đã chuyển nơi lưu về: Saved Messages ('me')", show_alert=True)
+    elif choice == "group":
+        topics = db.get_topic_destinations()
+        m_gid = topics.get("movie_group_id") or topics.get("group_id")
+        if m_gid:
+            db.set_upload_destination(str(m_gid))
+            await query.answer(f"✅ Đã chuyển nơi lưu về Group Cloud: {m_gid}", show_alert=True)
+        else:
+            await query.answer("⚠️ Chưa cấu hình Group Cloud ID!", show_alert=True)
+
+    dest_text = generate_dest_text()
+    dest_markup = build_dest_inline_markup()
+    try:
+        await query.message.edit_text(dest_text, reply_markup=dest_markup)
+    except Exception:
+        pass
+
 
 @bot.on_message(ALLOWED_GROUP_FILTER & (filters.command(["start", "help", "menu"]) | filters.regex(r"^❓ Trợ giúp$")))
 async def cmd_help(client: Client, message: Message):
@@ -259,6 +290,47 @@ async def cmd_switch_mode(client: Client, message: Message):
         )
 
 
+@bot.on_message(ALLOWED_GROUP_FILTER & (filters.command(["uploader", "engine", "switch_uploader"]) | filters.regex(r"^(🚀 Up: Bot|👤 Up: User)$")))
+async def cmd_uploader(client: Client, message: Message):
+    parts = message.command if hasattr(message, "command") and message.command else (message.text.strip().split() if message.text else [])
+    is_btn_click = bool(message.text and message.text.startswith(("🚀", "👤")))
+
+    if len(parts) >= 2 and not is_btn_click:
+        target = parts[1].lower().strip()
+        if target in ["bot", "botfather", "fast", "mtproto"]:
+            db.set_uploader_engine("bot")
+            new_engine = "bot"
+        elif target in ["user", "userbot", "account", "acc", "slow"]:
+            db.set_uploader_engine("user")
+            new_engine = "user"
+        elif target in ["switch", "toggle"]:
+            new_engine = db.toggle_uploader_engine()
+        else:
+            await message.reply_text("💡 Cú pháp: <code>/uploader bot</code> hoặc <code>/uploader user</code> (hoặc gõ <code>/uploader</code> để chuyển đổi)")
+            return
+    else:
+        new_engine = db.toggle_uploader_engine()
+
+    if new_engine == "bot":
+        await message.reply_text(
+            "🚀 <b>ĐÃ CHUYỂN CÔNG CỤ UPLOAD: BOT ENGINE (MTProto Direct)</b>\n"
+            "──────────────────────\n"
+            "• <b>Tốc độ:</b> Cực nhanh (<b>~6 – 10 MB/s</b>), không bị dính FloodWait 15s mỗi 9MB như user.\n"
+            "• <b>Giới hạn file:</b> Hỗ trợ file lên tới <b>2000 MB (2 GB)</b>.\n"
+            "• <b>Lưu ý:</b> Nếu bạn chọn gửi vào <code>Saved Messages (me)</code>, hệ thống sẽ tự động dùng Userbot (vì Bot không thể gửi vào Saved Messages của bạn).",
+            reply_markup=build_reply_keyboard()
+        )
+    else:
+        await message.reply_text(
+            "👤 <b>ĐÃ CHUYỂN CÔNG CỤ UPLOAD: USERBOT (Tài khoản cá nhân)</b>\n"
+            "──────────────────────\n"
+            "• <b>Tốc độ:</b> ~0.5 – 0.6 MB/s (Telegram DC áp đặt rate-limit FloodWait ~15s mỗi đợt 9MB chunk cho user free).\n"
+            "• <b>Giới hạn file:</b> 2000 MB (hoặc 4000 MB nếu tài khoản có Telegram Premium).\n"
+            "• <b>Mục đích:</b> Dùng để so sánh trực tiếp tốc độ hoặc upload vào Saved Messages cá nhân.",
+            reply_markup=build_reply_keyboard()
+        )
+
+
 
 def generate_cookies_text() -> str:
     cookies_path = os.path.join(config.BASE_DIR, "cookies.txt")
@@ -325,7 +397,7 @@ async def cmd_cancel_by_id(client: Client, message: Message):
     await cancel_specific_job(message, job_id)
 
 
-@bot.on_message(ALLOWED_GROUP_FILTER & (filters.command(["stop", "cancel", "cancel_all", "stop_all"]) | filters.regex(r"^🛑 (?:Hủy tất cả|Dừng tác vụ)$")))
+@bot.on_message(ALLOWED_GROUP_FILTER & (filters.command(["stop", "cancel", "cancel_all", "stop_all"]) | filters.regex(r"^🛑 (?:Hủy tất cả|Hủy tác vụ|Dừng tác vụ)$")))
 async def cmd_stop_or_cancel(client: Client, message: Message):
     if hasattr(message, "command") and message.command and len(message.command) >= 2:
         arg = message.command[1].strip()
@@ -372,6 +444,8 @@ def generate_status_text(chat_id: int) -> str:
     max_conc = get_max_concurrent_downloads()
     conc_label = "Tuần tự" if max_conc == 1 else "Song song"
     src_title = db.get_crawler_source().upper()
+    eng = db.get_uploader_engine()
+    eng_label = "Bot MTProto (Nhanh ~8MB/s, max 2GB)" if eng == "bot" else "Userbot (Cá nhân, có FloodWait, max 2-4GB)"
 
     return (
         "📊 <b>THỐNG KÊ TẢI & TÀI NGUYÊN VPS</b>\n"
@@ -383,6 +457,7 @@ def generate_status_text(chat_id: int) -> str:
         f"🧠 <b>RAM:</b> {ram_str}\n"
         f"💾 <b>Ổ cứng trống:</b> <code>{free_gb:.1f} GB</code> / <code>{total_gb:.1f} GB</code> [{disk_safety_badge}]\n"
         f"⚙️ <b>Chế độ tải:</b> <code>{conc_label} ({active_count}/{max_conc} slot)</code>{active_desc}\n"
+        f"🚀 <b>Công cụ upload:</b> <code>{eng_label}</code>\n"
         f"🌐 <b>Kho phim active:</b> <code>{src_title}</code>\n"
         f"⏳ <b>Trong hàng đợi:</b> <code>{queued_count} video</code>\n"
         "──────────────────────\n"
@@ -545,7 +620,7 @@ async def cb_menu_dest(client: Client, query: CallbackQuery):
     await query.answer()
     dest_text = generate_dest_text()
     try:
-        await query.message.edit_text(dest_text, reply_markup=build_inline_menu_markup())
+        await query.message.edit_text(dest_text, reply_markup=build_dest_inline_markup())
     except Exception:
         pass
 
@@ -567,6 +642,17 @@ async def cb_menu_switch_mode(client: Client, query: CallbackQuery):
     db.set_download_mode(new_mode)
     mode_str = "TẢI PHIM (Movie)" if new_mode == "movie" else "TẢI NHẠC (MP3)"
     await query.answer(f"✅ Đã chuyển sang: {mode_str}", show_alert=True)
+    try:
+        await query.message.edit_reply_markup(reply_markup=build_inline_menu_markup())
+    except Exception:
+        pass
+
+
+@bot.on_callback_query(filters.regex(r"^menu_switch_uploader$"))
+async def cb_menu_switch_uploader(client: Client, query: CallbackQuery):
+    new_val = db.toggle_uploader_engine()
+    eng_str = "Bot Engine (Nhanh ~8MB/s)" if new_val == "bot" else "Userbot (Tài khoản cá nhân)"
+    await query.answer(f"✅ Đã đổi uploader: {eng_str}", show_alert=True)
     try:
         await query.message.edit_reply_markup(reply_markup=build_inline_menu_markup())
     except Exception:

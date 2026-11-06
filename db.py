@@ -43,6 +43,27 @@ def init_db():
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_sources_user ON sources(user_id);")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_history_user_date ON download_history(user_id, downloaded_at);")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_history_date ON download_history(downloaded_at);")
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS downloaded_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                item_id TEXT UNIQUE NOT NULL,
+                title TEXT,
+                source TEXT,
+                slug TEXT,
+                server_name TEXT,
+                ep_name TEXT,
+                ep_slug TEXT,
+                stream_url TEXT,
+                stream_hash TEXT,
+                file_size_bytes INTEGER DEFAULT 0,
+                target_dest TEXT,
+                downloaded_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_dl_item_id ON downloaded_items(item_id);")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_dl_stream_hash ON downloaded_items(stream_hash);")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_dl_slug ON downloaded_items(slug);")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_dl_title ON downloaded_items(title);")
     init_movie_vault_cache()
 
 
@@ -234,18 +255,40 @@ def toggle_concurrency_mode() -> int:
 
 
 def get_crawler_source() -> str:
-    """Lấy nguồn phim hiện tại: 'phimapi' (KKPhim), 'vsmov', hoặc 'nguonc'"""
+    """Lấy nguồn phim hiện tại: 'phimapi' (KKPhim) hoặc 'vsmov'"""
     src = get_setting("crawler_source", "phimapi").lower().strip()
-    if src not in ("phimapi", "vsmov", "nguonc"):
+    if src not in ("phimapi", "vsmov"):
         return "phimapi"
     return src
 
 
 def set_crawler_source(source: str):
-    """Cài đặt nguồn phim đang chọn"""
+    """Cài đặt nguồn phim đang chọn ('phimapi' hoặc 'vsmov')"""
     src = source.lower().strip()
-    if src in ("phimapi", "vsmov", "nguonc"):
+    if src in ("phimapi", "vsmov"):
         set_setting("crawler_source", src)
+
+
+def get_uploader_engine() -> str:
+    """Lấy công cụ upload hiện tại: 'bot' (BotFather MTProto) hoặc 'user' (Userbot cá nhân)"""
+    eng = get_setting("uploader_engine", "bot").lower().strip()
+    return "user" if eng == "user" else "bot"
+
+
+def set_uploader_engine(engine: str):
+    """Cài đặt công cụ upload: 'bot' hoặc 'user'"""
+    eng = engine.lower().strip()
+    if eng not in ("bot", "user"):
+        eng = "bot"
+    set_setting("uploader_engine", eng)
+
+
+def toggle_uploader_engine() -> str:
+    """Chuyển đổi qua lại giữa 'bot' và 'user'"""
+    curr = get_uploader_engine()
+    new_val = "user" if curr == "bot" else "bot"
+    set_uploader_engine(new_val)
+    return new_val
 
 
 # ==========================================================
@@ -422,6 +465,140 @@ def get_cached_movies_stats():
             "total_movies": total_count,
             "total_bytes": total_bytes
         }
+
+
+# ==========================================================
+# QUẢN LÝ TẬP PHIM ĐÃ TẢI & CHỐNG TẢI TRÙNG LẶP (DEDUPLICATION)
+# ==========================================================
+
+def compute_stream_hash(stream_url: str) -> str:
+    """Tạo hash rút gọn cho URL stream để định danh và chống tải trùng lặp"""
+    if not stream_url:
+        return ""
+    import hashlib
+    clean = stream_url.split("?")[0].strip()
+    return hashlib.sha256(clean.encode("utf-8")).hexdigest()[:16]
+
+
+def compute_item_id(source: str = "", slug: str = "", server_name: str = "", ep_name: str = "") -> str:
+    """Tạo ID duy nhất chuẩn hóa: ví dụ 'phimapi:lan-huong-nhu-co:vietsub:tap-01'"""
+    def _norm(s: str) -> str:
+        if not s:
+            return ""
+        import unicodedata, re
+        nfkd = unicodedata.normalize('NFKD', str(s).strip().lower())
+        res = ''.join([c for c in nfkd if not unicodedata.combining(c)])
+        res = res.replace('đ', 'd').replace('Đ', 'D')
+        return re.sub(r'[^a-z0-9]+', '-', res).strip('-')
+
+    parts = [_norm(source), _norm(slug), _norm(server_name), _norm(ep_name)]
+    return ":".join(p for p in parts if p)
+
+
+def record_downloaded_item(item_id: str, title: str, source: str = "", slug: str = "",
+                           server_name: str = "", ep_name: str = "", ep_slug: str = "",
+                           stream_url: str = "", stream_hash: str = "",
+                           file_size_bytes: int = 0, target_dest: str = ""):
+    """Lưu vết tập phim đã tải hoàn tất vào database"""
+    if not item_id:
+        item_id = compute_item_id(source, slug, server_name, ep_name or ep_slug)
+    if not stream_hash and stream_url:
+        stream_hash = compute_stream_hash(stream_url)
+
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            INSERT INTO downloaded_items (item_id, title, source, slug, server_name, ep_name, ep_slug, stream_url, stream_hash, file_size_bytes, target_dest)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(item_id) DO UPDATE SET
+                title=excluded.title,
+                stream_url=COALESCE(excluded.stream_url, downloaded_items.stream_url),
+                stream_hash=COALESCE(excluded.stream_hash, downloaded_items.stream_hash),
+                file_size_bytes=excluded.file_size_bytes,
+                downloaded_at=CURRENT_TIMESTAMP
+        """, (item_id, title, source, slug, server_name, ep_name, ep_slug, stream_url, stream_hash, file_size_bytes, target_dest))
+        conn.commit()
+
+
+def is_item_downloaded(item_id: str = None, stream_hash: str = None, stream_url: str = None,
+                       slug: str = None, ep_name: str = None, title: str = None) -> bool:
+    """Kiểm tra xem tập phim/video này đã từng tải thành công chưa"""
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        if item_id:
+            cursor.execute("SELECT 1 FROM downloaded_items WHERE item_id = ? LIMIT 1", (item_id,))
+            if cursor.fetchone():
+                return True
+
+        if stream_hash:
+            cursor.execute("SELECT 1 FROM downloaded_items WHERE stream_hash = ? LIMIT 1", (stream_hash,))
+            if cursor.fetchone():
+                return True
+
+        if stream_url:
+            sh = compute_stream_hash(stream_url)
+            cursor.execute("SELECT 1 FROM downloaded_items WHERE stream_hash = ? LIMIT 1", (sh,))
+            if cursor.fetchone():
+                return True
+
+        if slug and ep_name:
+            import re
+            ep_digits = re.findall(r'\d+', ep_name)
+            if ep_digits:
+                target_num = int(ep_digits[-1])
+                cursor.execute("SELECT ep_name, ep_slug FROM downloaded_items WHERE slug = ?", (slug,))
+                for row_ep, row_slug in cursor.fetchall():
+                    row_digits = re.findall(r'\d+', (row_ep or '') + ' ' + (row_slug or ''))
+                    if row_digits and int(row_digits[-1]) == target_num:
+                        return True
+
+        if title:
+            cursor.execute("SELECT 1 FROM downloaded_items WHERE title = ? LIMIT 1", (title,))
+            if cursor.fetchone():
+                return True
+            cursor.execute("SELECT 1 FROM download_history WHERE title = ? LIMIT 1", (title,))
+            if cursor.fetchone():
+                return True
+
+    return False
+
+
+def get_downloaded_ep_indices_for_movie(slug: str = "", title_prefix: str = "") -> set:
+    """Trả về tập hợp các số thứ tự tập (int) đã tải xong của bộ phim này (ví dụ {1, 2, ... 16})"""
+    downloaded_nums = set()
+    import re
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        if slug:
+            cursor.execute("SELECT ep_name, ep_slug, title FROM downloaded_items WHERE slug = ?", (slug,))
+            for ep_name, ep_slug, title in cursor.fetchall():
+                comb = f"{ep_name or ''} {ep_slug or ''} {title or ''}"
+                digits = re.findall(r'(?:t[aậ]p|ep|part)?\s*(\d+)', comb, re.IGNORECASE)
+                for d in digits:
+                    try:
+                        downloaded_nums.add(int(d))
+                    except ValueError:
+                        pass
+
+        if title_prefix:
+            prefix_pattern = f"%{title_prefix.strip()}%"
+            cursor.execute("SELECT title FROM download_history WHERE title LIKE ?", (prefix_pattern,))
+            for (t,) in cursor.fetchall():
+                digits = re.findall(r'(?:t[aậ]p|ep|part)?\s*(\d+)', t or '', re.IGNORECASE)
+                for d in digits:
+                    try:
+                        downloaded_nums.add(int(d))
+                    except ValueError:
+                        pass
+
+    return downloaded_nums
+
+
+def get_downloaded_items_count() -> int:
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT COUNT(*) FROM downloaded_items")
+        return cursor.fetchone()[0]
 
 
 

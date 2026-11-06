@@ -18,8 +18,48 @@ DEFAULT_TIMEOUT = 12
 
 SOURCE_LABELS = {
     "phimapi": "KKPhim",
-    "vsmov": "VSMov",
-    "nguonc": "NguonC"
+    "vsmov": "VSMov"
+}
+
+CATEGORIES = {
+    "phim-bo": "📺 Phim Bộ",
+    "phim-le": "🎬 Phim Lẻ",
+    "hoat-hinh": "🎨 Hoạt Hình",
+    "tv-shows": "🎙 TV Shows",
+    "phim-moi-cap-nhat": "🔥 Phim Mới",
+    "phim-dang-chieu": "⚡ Đang Chiếu",
+    "phim-hoan-thanh": "🏁 Trọn Bộ"
+}
+
+COUNTRIES = {
+    "trung-quoc": "🇨🇳 Trung Quốc",
+    "han-quoc": "🇰🇷 Hàn Quốc",
+    "au-my": "🇺🇸 Âu Mỹ",
+    "nhat-ban": "🇯🇵 Nhật Bản",
+    "thai-lan": "🇹🇭 Thái Lan",
+    "viet-nam": "🇻🇳 Việt Nam",
+    "an-do": "🇮🇳 Ấn Độ",
+    "dai-loan": "🇹🇼 Đài Loan",
+    "hong-kong": "🇭🇰 Hồng Kông",
+    "anh": "🇬🇧 Anh",
+    "phap": "🇫🇷 Pháp"
+}
+
+YEARS = ["2026", "2025", "2024", "2023", "2022", "2021", "2020", "2019", "2018"]
+
+GENRES = {
+    "co-trang": "⚔️ Cổ Trang",
+    "hanh-dong": "💥 Hành Động",
+    "tinh-cam": "❤️ Tình Cảm",
+    "vo-thuat": "🥋 Võ Thuật",
+    "hai-huoc": "😂 Hài Hước",
+    "kinh-di": "👻 Kinh Dị",
+    "khoa-hoc-vien-tuong": "🛸 Viễn Tưởng",
+    "tam-ly": "🧠 Tâm Lý",
+    "hinh-su": "🚓 Hình Sự",
+    "phieu-luu": "🧭 Phiêu Lưu",
+    "hoc-duong": "🎓 Học Đường",
+    "gia-dinh": "🏡 Gia Đình"
 }
 
 
@@ -33,7 +73,7 @@ def remove_vietnamese_accents(input_str: str) -> str:
 
 
 class MovieCrawler:
-    """Crawler đa nguồn hỗ trợ: PhimAPI (KKPhim), VSMov và NguonC"""
+    """Crawler đa nguồn hỗ trợ: PhimAPI (KKPhim) và VSMov"""
 
     def __init__(self):
         self.headers = {
@@ -55,8 +95,6 @@ class MovieCrawler:
         src = (source or self.get_active_source()).lower().strip()
         if src == "vsmov":
             return await self._get_latest_vsmov(page)
-        elif src == "nguonc":
-            return await self._get_latest_nguonc(page)
         else:
             return await self._get_latest_phimapi(page)
 
@@ -90,31 +128,165 @@ class MovieCrawler:
                 logger.error(f"[Crawler-VSMov] Lỗi fetch phim mới trang {page}: {e}")
         return []
 
-    async def _get_latest_nguonc(self, page: int = 1) -> List[Dict[str, Any]]:
-        url = "https://phim.nguonc.com/api/films/phim-moi-cap-nhat"
+    # ==========================================================
+    # LỌC PHIM NÂNG CAO (DANH MỤC, QUỐC GIA, NĂM, THỂ LOẠI, TỪ KHÓA)
+    # ==========================================================
+    async def filter_movies(self, category: str = None, country: str = None,
+                            year: str = None, genre: str = None, keyword: str = None,
+                            page: int = 1, source: str = None, limit: int = 12) -> Dict[str, Any]:
+        """Lọc phim theo danh mục, quốc gia, năm, thể loại từ public API"""
+        src = (source or self.get_active_source()).lower().strip()
+        if src == "vsmov":
+            return await self._filter_vsmov(category, country, year, genre, keyword, page)
+        else:
+            return await self._filter_phimapi(category, country, year, genre, keyword, page, limit)
+
+    async def _filter_phimapi(self, category: str = None, country: str = None,
+                              year: str = None, genre: str = None, keyword: str = None,
+                              page: int = 1, limit: int = 12) -> Dict[str, Any]:
+        params = {"page": str(page), "limit": str(limit)}
+        if keyword:
+            url = "https://phimapi.com/v1/api/tim-kiem"
+            params["keyword"] = keyword
+            if country:
+                params["country"] = country
+            if year:
+                params["year"] = str(year)
+            if category:
+                params["category"] = category
+        elif category:
+            url = f"https://phimapi.com/v1/api/danh-sach/{category}"
+            if country:
+                params["country"] = country
+            if year:
+                params["year"] = str(year)
+        elif genre:
+            url = f"https://phimapi.com/v1/api/the-loai/{genre}"
+            if country:
+                params["country"] = country
+            if year:
+                params["year"] = str(year)
+        elif country:
+            url = f"https://phimapi.com/v1/api/quoc-gia/{country}"
+            if year:
+                params["year"] = str(year)
+        elif year:
+            url = f"https://phimapi.com/v1/api/nam-phat-hanh/{year}"
+            if country:
+                params["country"] = country
+        else:
+            url = "https://phimapi.com/danh-sach/phim-moi-cap-nhat"
+            params = {"page": str(page)}
+
         async with aiohttp.ClientSession(headers=self.headers) as session:
             try:
-                async with session.get(url, params={"page": str(page)}, timeout=DEFAULT_TIMEOUT) as resp:
+                async with session.get(url, params=params, timeout=DEFAULT_TIMEOUT) as resp:
+                    if resp.status == 200:
+                        data = await resp.json()
+                        d_obj = data.get("data", {})
+                        items = d_obj.get("items", []) or data.get("items", [])
+                        cdn = d_obj.get("APP_DOMAIN_CDN_IMAGE", "https://phimimg.com").rstrip("/")
+                        pagination = d_obj.get("params", {}).get("pagination", {})
+                        total_items = pagination.get("totalItems", len(items))
+                        total_pages = pagination.get("totalPages", 1)
+                        cur_p = pagination.get("currentPage", page)
+
+                        norm_items = []
+                        for it in items:
+                            t_url = it.get("thumb_url") or it.get("poster_url") or ""
+                            if t_url and not t_url.startswith("http"):
+                                t_url = f"{cdn}/{t_url.lstrip('/')}"
+                            norm_items.append({
+                                "name": it.get("name") or "Phim",
+                                "origin_name": it.get("origin_name", ""),
+                                "slug": it.get("slug", ""),
+                                "year": it.get("year", ""),
+                                "quality": it.get("quality", "HD"),
+                                "lang": it.get("lang", "Vietsub"),
+                                "type": it.get("type", ""),
+                                "thumb_url": t_url,
+                                "source": "phimapi"
+                            })
+
+                        # Nếu kết hợp cả Thể loại và Loại phim (phim bộ / phim lẻ / hoạt hình)
+                        if genre and category:
+                            cat_type_map = {
+                                "phim-bo": ["series"],
+                                "phim-le": ["single"],
+                                "hoat-hinh": ["hoathinh", "anime"],
+                                "tv-shows": ["tvshows"]
+                            }
+                            allowed_types = cat_type_map.get(category)
+                            if allowed_types:
+                                norm_items = [it for it in norm_items if it.get("type") in allowed_types]
+
+                        return {
+                            "items": norm_items,
+                            "current_page": cur_p,
+                            "total_pages": total_pages,
+                            "total_items": total_items,
+                            "source": "phimapi"
+                        }
+            except Exception as e:
+                logger.error(f"[Crawler-PhimAPI] Lỗi filter_movies: {e}")
+        return {"items": [], "current_page": page, "total_pages": 1, "total_items": 0, "source": "phimapi"}
+
+    async def _filter_vsmov(self, category: str = None, country: str = None,
+                            year: str = None, genre: str = None, keyword: str = None,
+                            page: int = 1) -> Dict[str, Any]:
+        params = {"page": str(page)}
+        if keyword:
+            url = "https://vsmov.com/api/tim-kiem"
+            params["keyword"] = keyword
+        elif category:
+            url = f"https://vsmov.com/api/danh-sach/{category}"
+        elif country:
+            url = f"https://vsmov.com/api/quoc-gia/{country}"
+        elif genre:
+            url = f"https://vsmov.com/api/the-loai/{genre}"
+        else:
+            url = "https://vsmov.com/api/danh-sach/phim-moi-cap-nhat"
+
+        async with aiohttp.ClientSession(headers=self.headers) as session:
+            try:
+                async with session.get(url, params=params, timeout=DEFAULT_TIMEOUT) as resp:
                     if resp.status == 200:
                         data = await resp.json()
                         items = data.get("items", [])
-                        for it in items:
-                            it["source"] = "nguonc"
-                        return items
-            except Exception as e:
-                logger.error(f"[Crawler-NguonC] Lỗi fetch phim mới trang {page}: {e}")
-        return []
+                        pagination = data.get("pagination", {})
+                        cur_p = pagination.get("currentPage", page)
+                        total_pages = pagination.get("totalPages", 1)
+                        total_items = pagination.get("totalItems", len(items))
 
-    # ==========================================================
-    # 2. TÌM KIẾM PHIM ĐA NGUỒN TỔNG HỢP (AGGREGATED SEARCH)
+                        norm_items = []
+                        for it in items:
+                            norm_items.append({
+                                "name": it.get("name") or "Phim",
+                                "origin_name": it.get("origin_name", ""),
+                                "slug": it.get("slug", ""),
+                                "year": it.get("year", ""),
+                                "quality": it.get("quality", "HD"),
+                                "lang": it.get("lang", "Vietsub"),
+                                "thumb_url": it.get("thumb_url") or it.get("poster_url", ""),
+                                "source": "vsmov"
+                            })
+                        return {
+                            "items": norm_items,
+                            "current_page": cur_p,
+                            "total_pages": total_pages,
+                            "total_items": total_items,
+                            "source": "vsmov"
+                        }
+            except Exception as e:
+                logger.error(f"[Crawler-VSMov] Lỗi filter_movies: {e}")
+        return {"items": [], "current_page": page, "total_pages": 1, "total_items": 0, "source": "vsmov"}
     # ==========================================================
     async def search_all_sources(self, keyword: str) -> List[Dict[str, Any]]:
-        """Tìm kiếm đồng thời trên cả 3 nguồn (KKPhim, VSMov, NguonC) và gộp kết quả"""
+        """Tìm kiếm đồng thời trên cả 2 nguồn tốc độ cao (KKPhim, VSMov) và gộp kết quả"""
         clean_kw = keyword.strip()
         tasks = [
             self._search_phimapi(clean_kw),
-            self._search_vsmov(clean_kw),
-            self._search_nguonc(clean_kw)
+            self._search_vsmov(clean_kw)
         ]
         res_list = await asyncio.gather(*tasks, return_exceptions=True)
 
@@ -132,8 +304,6 @@ class MovieCrawler:
             return await self.search_all_sources(keyword)
         elif src == "vsmov":
             return await self._search_vsmov(keyword)
-        elif src == "nguonc":
-            return await self._search_nguonc(keyword)
         else:
             return await self._search_phimapi(keyword)
 
@@ -195,35 +365,6 @@ class MovieCrawler:
                 logger.error(f"[Crawler-VSMov] Lỗi tìm kiếm '{keyword}': {e}")
         return []
 
-    async def _search_nguonc(self, keyword: str) -> List[Dict[str, Any]]:
-        clean_kw = keyword.strip()
-        url = "https://phim.nguonc.com/api/films/search"
-        async with aiohttp.ClientSession(headers=self.headers) as session:
-            try:
-                # 1. Tìm với từ khóa gốc qua params dict
-                async with session.get(url, params={"keyword": clean_kw}, timeout=DEFAULT_TIMEOUT) as resp:
-                    if resp.status == 200:
-                        data = await resp.json()
-                        items = data.get("items", [])
-                        if items:
-                            for it in items:
-                                it["source"] = "nguonc"
-                            return items
-
-                # 2. Fallback tìm không dấu nếu từ khóa có dấu
-                no_acc = remove_vietnamese_accents(clean_kw)
-                if no_acc != clean_kw:
-                    async with session.get(url, params={"keyword": no_acc}, timeout=DEFAULT_TIMEOUT) as resp:
-                        if resp.status == 200:
-                            data = await resp.json()
-                            items = data.get("items", [])
-                            for it in items:
-                                it["source"] = "nguonc"
-                            return items
-            except Exception as e:
-                logger.error(f"[Crawler-NguonC] Lỗi tìm kiếm '{keyword}': {e}")
-        return []
-
     # ==========================================================
     # 3. CHI TIẾT PHIM & TẬP PHIM (MOVIE DETAIL & EPISODES)
     # ==========================================================
@@ -231,8 +372,6 @@ class MovieCrawler:
         src = (source or self.get_active_source()).lower().strip()
         if src == "vsmov":
             return await self._detail_vsmov(slug)
-        elif src == "nguonc":
-            return await self._detail_nguonc(slug)
         else:
             return await self._detail_phimapi(slug)
 
@@ -274,50 +413,6 @@ class MovieCrawler:
                 logger.error(f"[Crawler-VSMov] Lỗi lấy chi tiết '{slug}': {e}")
         return None
 
-    async def _detail_nguonc(self, slug: str) -> Optional[Dict[str, Any]]:
-        url = f"https://phim.nguonc.com/api/film/{slug}"
-        async with aiohttp.ClientSession(headers=self.headers) as session:
-            try:
-                async with session.get(url, timeout=DEFAULT_TIMEOUT) as resp:
-                    if resp.status == 200:
-                        data = await resp.json()
-                        if data.get("status") == "success" or "movie" in data:
-                            raw_mv = data.get("movie", {})
-                            norm_movie = {
-                                "source": "nguonc",
-                                "name": raw_mv.get("name") or slug,
-                                "origin_name": raw_mv.get("original_name", ""),
-                                "year": raw_mv.get("year", ""),
-                                "quality": raw_mv.get("quality", "HD"),
-                                "lang": raw_mv.get("language", "Vietsub"),
-                                "content": raw_mv.get("description", ""),
-                                "thumb_url": raw_mv.get("thumb_url") or raw_mv.get("poster_url"),
-                                "poster_url": raw_mv.get("poster_url") or raw_mv.get("thumb_url"),
-                            }
-                            norm_episodes = []
-                            for raw_srv in raw_mv.get("episodes", []):
-                                srv_name = raw_srv.get("server_name", "Vietsub")
-                                srv_items = raw_srv.get("items", [])
-                                server_data = []
-                                for it in srv_items:
-                                    server_data.append({
-                                        "name": it.get("name", "Tập 01"),
-                                        "slug": it.get("slug", "tap-01"),
-                                        "link_embed": it.get("embed", ""),
-                                        "link_m3u8": ""
-                                    })
-                                norm_episodes.append({
-                                    "server_name": srv_name,
-                                    "server_data": server_data
-                                })
-                            return {
-                                "source": "nguonc",
-                                "movie": norm_movie,
-                                "episodes": norm_episodes
-                            }
-            except Exception as e:
-                logger.error(f"[Crawler-NguonC] Lỗi lấy chi tiết '{slug}': {e}")
-        return None
 
     # ==========================================================
     # 4. TRÍCH XUẤT LUỒNG STREAM / M3U8 (STREAM RESOLVER)
@@ -346,76 +441,6 @@ class MovieCrawler:
             return clean_url.replace("/video/", "/stream/") + "/master.m3u8"
         return embed_url
 
-    async def _resolve_nguonc_m3u8(self, embed_url: str) -> Optional[str]:
-        """Giải mã link m3u8 từ embed của NguonC"""
-        if not embed_url:
-            return None
-        try:
-            from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-            parsed = urlparse(embed_url)
-            origin = f"{parsed.scheme}://{parsed.netloc}"
-            headers = {
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-                "Referer": "https://phim.nguonc.com/",
-                "Origin": origin
-            }
-            async with aiohttp.ClientSession(headers=headers) as session:
-                async with session.get(embed_url, timeout=10) as resp:
-                    if resp.status != 200:
-                        return None
-                    html = await resp.text()
-
-                # 1. Kiểm tra data-obf legacy
-                m_obf = re.search(r'data-obf="([^"]+)"', html)
-                if m_obf:
-                    data_obf = m_obf.group(1)
-                    s_data = json.loads(base64.b64decode(data_obf).decode())
-                    sub = s_data.get("sUb")
-                    if sub:
-                        return f"{origin}/{sub}.m3u8"
-
-                # 2. Kiểm tra bootstrap script
-                boot_m = re.search(r'<script id="stream-bootstrap"[^>]*>(.*?)</script>', html, re.DOTALL)
-                if boot_m:
-                    boot_meta = json.loads(boot_m.group(1))
-                    api_href = boot_meta.get("api")
-                    if api_href:
-                        post_body = {
-                            "action": "bootstrap",
-                            "referrer": "https://phim.nguonc.com/",
-                            "frame_origins": ["https://phim.nguonc.com"],
-                            "request_grant": True,
-                            "playlist_format": "aesgcm-v2",
-                            "pretty_url": True,
-                            "path_chunks": True,
-                            "bootstrap_format": "aesgcm-v1",
-                        }
-                        post_headers = {
-                            "Content-Type": "application/json",
-                            "Origin": origin,
-                            "Referer": embed_url
-                        }
-                        async with session.post(api_href, json=post_body, headers=post_headers, timeout=10) as p_resp:
-                            if p_resp.status == 200:
-                                p_data = await p_resp.json()
-                                if p_data.get("format") == "aesgcm-v1":
-                                    iv_hex = p_data.get("iv", "")
-                                    data_b64 = p_data.get("data", "")
-                                    aad = f"stream-bootstrap-v1\n{api_href}".encode("utf-8")
-                                    key = hashlib.sha256(aad).digest()
-                                    pt = AESGCM(key).decrypt(bytes.fromhex(iv_hex), base64.b64decode(data_b64), aad)
-                                    opened = json.loads(pt.decode("utf-8"))
-                                else:
-                                    opened = p_data
-
-                                preissued = opened.get("preissued") or {}
-                                pl_url = preissued.get("playlist")
-                                if pl_url:
-                                    return pl_url
-        except Exception as e:
-            logger.debug(f"[Crawler-NguonC] Bóc tách stream không thành công: {e}")
-        return None
-
     async def extract_episode_stream(self, detail: Dict[str, Any], server_idx: int = 0, ep_idx: int = 0) -> Optional[Dict[str, str]]:
         """Bóc tách thông tin tập, link phát m3u8 direct và Referer chuẩn xác"""
         try:
@@ -442,14 +467,6 @@ class MovieCrawler:
                 if not link_m3u8 and link_embed:
                     link_m3u8 = await self._resolve_vsmov_m3u8(link_embed)
                 stream_url = link_m3u8
-            elif source == "nguonc":
-                referer = "https://phim.nguonc.com/"
-                if not link_m3u8 and link_embed:
-                    resolved = await self._resolve_nguonc_m3u8(link_embed)
-                    if resolved:
-                        link_m3u8 = resolved
-                # Nếu chỉ là link web embed.php mà không bóc được .m3u8, đặt stream_url là None
-                stream_url = link_m3u8 if (link_m3u8 and ".m3u8" in link_m3u8) else None
             else:  # phimapi
                 referer = "https://phimapi.com/"
                 stream_url = link_m3u8

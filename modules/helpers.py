@@ -95,54 +95,74 @@ async def safe_edit_or_reply(msg: Message, text: str, reply_markup=None, client:
 
 
 def build_reply_keyboard() -> ReplyKeyboardMarkup:
-    """Bàn phím Reply Keyboard bổ trợ ở đáy màn hình"""
+    """Bàn phím Reply Keyboard bổ trợ ở đáy màn hình - Tương tác giao diện trực quan 1 chạm"""
     mode = db.get_download_mode()
     mode_btn_text = "🎬 Mode: Phim" if mode == "movie" else "🎵 Mode: MP3"
     conc_limit = db.get_concurrency_limit()
     conc_btn_text = "🔄 Tải: Tuần tự" if conc_limit == 1 else "⚡ Tải: Song song"
+    eng = db.get_uploader_engine()
+    eng_btn_text = "🚀 Up: Bot" if eng == "bot" else "👤 Up: User"
+    src = db.get_crawler_source()
+    src_labels = {"phimapi": "KKPhim", "vsmov": "VSMov"}
+    src_btn_text = f"🌐 Nguồn: {src_labels.get(src, 'KKPhim')}"
+
     return ReplyKeyboardMarkup([
         [KeyboardButton("🔍 Tìm phim"), KeyboardButton("🔥 Phim mới")],
+        [KeyboardButton("🎛 Studio Lọc Phim"), KeyboardButton("🔄 Đồng bộ (Sync)")],
         [KeyboardButton(mode_btn_text), KeyboardButton(conc_btn_text)],
-        [KeyboardButton("📋 Hàng đợi"), KeyboardButton("📊 Trạng thái")],
-        [KeyboardButton("🛑 Hủy tất cả"), KeyboardButton("🧹 Dọn rác")],
-        [KeyboardButton("🎯 Nơi lưu"), KeyboardButton("❓ Trợ giúp")]
+        [KeyboardButton(src_btn_text), KeyboardButton(eng_btn_text)],
+        [KeyboardButton("📊 Trạng thái"), KeyboardButton("📋 Hàng đợi")],
+        [KeyboardButton("🎯 Nơi lưu"), KeyboardButton("🧹 Dọn rác"), KeyboardButton("📱 Menu Bảng điều khiển")]
     ], resize_keyboard=True)
 
 
 def build_inline_menu_markup() -> InlineKeyboardMarkup:
-    """Menu Inline trực tiếp dưới tin nhắn - Bấm êm ái không gửi tin nhắn reply vào chat"""
+    """Bảng Điều Khiển Trung Tâm (Control Hub) - Tương tác giao diện trực quan hoàn toàn qua Button"""
     mode = db.get_download_mode()
-    mode_btn_text = "🎬 Mode: Phim" if mode == "movie" else "🎵 Mode: MP3"
+    mode_btn_text = "🎬 Định dạng: Phim" if mode == "movie" else "🎵 Định dạng: MP3"
     conc_limit = db.get_concurrency_limit()
     conc_btn_text = "🔄 Tải: Tuần tự (1)" if conc_limit == 1 else "⚡ Tải: Song song (2)"
     src = db.get_crawler_source()
-    src_labels = {"phimapi": "KKPhim", "vsmov": "VSMov", "nguonc": "NguonC"}
+    src_labels = {"phimapi": "KKPhim", "vsmov": "VSMov"}
     src_btn_text = f"🌐 Nguồn: {src_labels.get(src, 'KKPhim')}"
+    eng = db.get_uploader_engine()
+    eng_btn_text = "🚀 Up: Bot Engine" if eng == "bot" else "👤 Up: Userbot"
 
     return InlineKeyboardMarkup([
+        # Khu vực 1: Khám phá & Lọc phim
         [
-            InlineKeyboardButton("🔍 Tìm phim", callback_data="menu_find_hint"),
-            InlineKeyboardButton("🔥 Phim mới", callback_data="menu_latest_movies")
+            InlineKeyboardButton("🔍 Tìm phim nhanh", callback_data="menu_find_hint"),
+            InlineKeyboardButton("🔥 Phim mới hot", callback_data="menu_latest_movies"),
+            InlineKeyboardButton("🎛 Studio Lọc Phim", callback_data="menu_filter_studio")
         ],
+        # Khu vực 2: Công tắc cấu hình tải & Uploader (1 chạm đổi ngay)
         [
-            InlineKeyboardButton(mode_btn_text, callback_data="menu_switch_mode"),
-            InlineKeyboardButton(conc_btn_text, callback_data="menu_toggle_conc")
+            InlineKeyboardButton(conc_btn_text, callback_data="menu_toggle_conc"),
+            InlineKeyboardButton(eng_btn_text, callback_data="menu_switch_uploader")
         ],
+        # Khu vực 3: Nguồn phim API & Định dạng
         [
             InlineKeyboardButton(src_btn_text, callback_data="menu_switch_src"),
-            InlineKeyboardButton("📊 Trạng thái", callback_data="menu_status")
+            InlineKeyboardButton(mode_btn_text, callback_data="menu_switch_mode")
         ],
+        # Khu vực 4: Quản lý Đồng bộ (Sync) & Nơi lưu
         [
-            InlineKeyboardButton("📋 Hàng đợi", callback_data="cmd_queue"),
-            InlineKeyboardButton("🛑 Hủy tất cả", callback_data="cancel_all")
+            InlineKeyboardButton("🔄 Cài đặt Sync Phim", callback_data="open_sync_cap_menu"),
+            InlineKeyboardButton("🎯 Đổi Nơi Lưu Trữ", callback_data="menu_dest")
         ],
+        # Khu vực 5: Giám sát & Quản lý Hàng đợi
         [
-            InlineKeyboardButton("🎯 Nơi lưu", callback_data="menu_dest"),
+            InlineKeyboardButton("📊 Trạng thái VPS", callback_data="menu_status"),
+            InlineKeyboardButton("📋 Quản lý Hàng đợi", callback_data="cmd_queue")
+        ],
+        # Khu vực 6: Tiện ích & Bảo trì
+        [
+            InlineKeyboardButton("🛑 Hủy tất cả", callback_data="cancel_all"),
+            InlineKeyboardButton("🍪 Cookies", callback_data="menu_cookies"),
             InlineKeyboardButton("🧹 Dọn rác", callback_data="menu_clean")
         ],
         [
-            InlineKeyboardButton("🍪 Cookies", callback_data="menu_cookies"),
-            InlineKeyboardButton("❓ Trợ giúp", callback_data="menu_help")
+            InlineKeyboardButton("❓ Hướng dẫn sử dụng", callback_data="menu_help")
         ]
     ])
 
@@ -162,11 +182,16 @@ async def register_bot_commands(client: Client, scope_type: str = "default") -> 
     )
     commands = [
         BotCommand("menu", "🎬 Mở menu điều khiển & trợ giúp"),
-        BotCommand("find", "🔍 Tìm & tải phim từ kho phim (KKPhim, VSMov, NguonC)"),
+        BotCommand("find", "🔍 Tìm & tải phim từ kho phim (KKPhim, VSMov)"),
         BotCommand("phimmoi", "🔥 Xem top phim mới cập nhật hôm nay"),
+        BotCommand("browse", "🌐 Khám phá & lọc phim theo Quốc gia, Năm, Danh mục, Thể loại"),
+        BotCommand("filter", "🎯 Lọc phim kết hợp: Năm + Quốc gia + Thể loại (vd: /filter 2024 trung-quoc co-trang)"),
+        BotCommand("dl", "🔢 Tải tập theo khoảng (vd: /dl lan-huong-nhu-co 17-40)"),
+        BotCommand("crawl_pull", "🚀 Kéo phim hàng loạt về Cloud Tele (chống trùng lặp)"),
         BotCommand("concurrency", "⚡/🔄 Đổi chế độ: Tải tuần tự (1 job) hoặc Song song (2 job)"),
-        BotCommand("source_movie", "🌐 Đổi kho phim (PhimAPI, VSMov, NguonC)"),
+        BotCommand("source_movie", "🌐 Đổi kho phim (KKPhim, VSMov)"),
         BotCommand("mode", "🔄 Đổi chế độ: Tải Phim hoặc Tải MP3"),
+        BotCommand("uploader", "🚀/👤 Đổi engine upload (Bot MTProto vs Userbot)"),
         BotCommand("queue", "📋 Xem tiến trình tải & hàng đợi"),
         BotCommand("cut", "✂️ Cắt đoạn video/audio (vd: /cut 10:00 25:00)"),
         BotCommand("del", "🗑 Xóa tin nhắn (vd: /del vid <10p, /del text all)"),
@@ -177,6 +202,7 @@ async def register_bot_commands(client: Client, scope_type: str = "default") -> 
         BotCommand("cancel_all", "🛑 Hủy toàn bộ hàng đợi tải"),
         BotCommand("sync", "⚡ Copy sạch video từ kênh/nhóm (chính chủ, 0s)"),
         BotCommand("reup", "💾 Tải & Re-Upload video mới độc quyền"),
+        BotCommand("sync_caption", "📝 Cài đặt caption khi sync: Giữ bài viết hay Chỉ giữ tag"),
         BotCommand("clean_source", "🧹 Tẩy nhãn forward cho video cũ trong topic"),
         BotCommand("source", "⚙️ Quản lý nguồn Referer chống 403"),
         BotCommand("log", "📜 Xem log hệ thống bot gần nhất"),

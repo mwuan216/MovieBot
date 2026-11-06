@@ -23,7 +23,7 @@ from modules.utils import (
     format_time,
     format_bytes,
 )
-from modules.core import bot, user, CONTROL_CHATS
+from modules.core import bot, user, CONTROL_CHATS, ALLOWED_GROUP_FILTER
 from modules.helpers import build_reply_keyboard
 from modules.filters import (
     SyncFilter,
@@ -68,13 +68,14 @@ def extract_sync_params(message: Message):
             tokens.append(v.strip())
 
     if len(tokens) >= 2 and tokens[1].lower() in ["cancel", "stop", "huy", "dung"]:
-        return None, None, None, True, False, "copy", "channel"
+        return None, None, None, True, False, "copy", "channel", "tags"
 
     source_target = None
     limit = None
     sync_filter = SyncFilter()
     sync_mode = "copy"
     target_scope = "channel"
+    caption_mode = None  # None nghĩa là dùng cấu hình mặc định trong database ("tags" hoặc "full")
 
     # Nhận diện chế độ qua tên lệnh gọi
     cmd_token = tokens[0].lstrip("/.!").split("@")[0].lower() if tokens else ""
@@ -94,6 +95,21 @@ def extract_sync_params(message: Message):
             continue
 
         token_lower = token_clean.lower()
+
+        # Tùy chọn Caption: Giữ nguyên bài viết vs Chỉ giữ lại Tag
+        if token_lower in [
+            "keep_msg", "keepmsg", "full_msg", "fullmsg", "full", "msg", "message",
+            "giutin", "giu_tin", "giubai", "giu_bai", "giu_msg", "keep_text",
+            "caption:full", "caption:msg", "cap:full", "cap:msg"
+        ]:
+            caption_mode = "full"
+            continue
+        elif token_lower in [
+            "only_tags", "onlytags", "tag_only", "tagsonly", "tags", "tag",
+            "chitag", "chi_tag", "caption:tags", "caption:tag", "cap:tags", "cap:tag"
+        ]:
+            caption_mode = "tags"
+            continue
 
         if token_lower in ["reup", "mode:reup", "upload"]:
             sync_mode = "reup"
@@ -164,13 +180,16 @@ def extract_sync_params(message: Message):
         if val:
             sync_filter.keywords.append(val)
 
+    if not caption_mode:
+        caption_mode = db.get_setting("sync_caption_mode", "tags")
+
     if not source_target:
         if message.chat.type in [ChatType.GROUP, ChatType.SUPERGROUP, ChatType.CHANNEL]:
             source_target = message.chat.id
         else:
-            return None, None, None, False, True, sync_mode, target_scope
+            return None, None, None, False, True, sync_mode, target_scope, caption_mode
 
-    return source_target, limit, sync_filter, False, False, sync_mode, target_scope
+    return source_target, limit, sync_filter, False, False, sync_mode, target_scope, caption_mode
 
 
 SYNC_HELP_TEXT = (
@@ -184,15 +203,22 @@ SYNC_HELP_TEXT = (
     "💾 <b>Chế độ 2: RE-UPLOAD ĐỘC QUYỀN (Tải về VPS ➔ Upload mới)</b>\n"
     "• Tải file về và đăng lại mới hoàn toàn, vượt qua các kênh Chống Copy.\n"
     "• Cú pháp: <code>/reup @ten_kenh 10</code> hoặc <code>/sync @ten_kenh reup &gt;30p 10</code>\n\n"
+    "📝 <b>TÙY CHỌN CAPTION / NỘI DUNG TIN NHẮN:</b>\n"
+    "• <b>Giữ nguyên bài viết (Full Message):</b> <code>keep_msg</code> hoặc <code>full</code> hoặc <code>giutin</code>\n"
+    "  👉 <i>Ví dụ:</i> <code>/sync @ten_kenh full &gt;15p</code> (Giữ trọn nội dung bài viết gốc)\n"
+    "• <b>Chỉ lọc giữ Hashtag (#tag):</b> <code>only_tags</code> hoặc <code>tags</code> hoặc <code>chitag</code>\n"
+    "  👉 <i>Ví dụ:</i> <code>/sync @ten_kenh tags &gt;15p</code> (Xóa bài gốc, chỉ giữ tag)\n"
+    "• 💡 <i>Cài đặt mặc định bằng nút bấm:</i> <code>/sync_caption</code>\n\n"
     "👉 <b>Cách dùng nhanh:</b>\n"
     "1. <b>Reply (Trả lời)</b> 1 tin nhắn đã forward từ kênh đích:\n"
-    "   • <code>/sync &gt;15p</code> <i>(Copy sạch phim dài trên 15 phút)</i>\n"
+    "   • <code>/sync &gt;15p</code> <i>(Copy phim dài trên 15 phút)</i>\n"
+    "   • <code>/sync full &gt;15p</code> <i>(Copy và giữ nguyên vẹn nội dung bài viết)</i>\n"
     "   • <code>/sync vietsub 20</code> <i>(Lấy 20 phim chứa từ khóa 'vietsub')</i>\n"
     "   • <code>/sync \"người nhện\" &gt;30p</code> <i>(Lọc phim chứa cụm từ 'người nhện')</i>\n"
     "   • <code>/reup 10</code> <i>(Tải và reup mới hoàn toàn 10 phim)</i>\n"
     "2. <b>Gõ trực tiếp Link hoặc Username kèm Bộ lọc:</b>\n"
-    "   • <code>/sync @ten_kenh vietsub &gt;15p 30</code>\n"
-    "   • <code>/reup @ten_kenh &gt;20m 10</code>\n"
+    "   • <code>/sync @ten_kenh full vietsub &gt;15p 30</code>\n"
+    "   • <code>/sync @ten_kenh tags &gt;20m 10</code>\n"
     "   • <code>/reup @ten_kenh cmt &gt;10p 10</code> <i>(Quét kho phim trong Nhóm bình luận / Thảo luận liên kết)</i>\n"
     "   • <code>/reup @ten_kenh all &gt;10p 10</code> <i>(Quét cả Kênh chính + Nhóm bình luận)</i>\n"
     "   • <code>/sync https://t.me/c/1234567890/100</code>\n\n"
@@ -211,7 +237,7 @@ async def execute_sync_video_process(responder_client: Client, message: Message,
     """Xử lý đồng bộ / forward video từ bất kỳ cuộc trò chuyện nguồn nào về Topic Movie"""
     global SYNC_TASK_STATE
 
-    source_target, limit, sync_filter, is_cancel, show_help, sync_mode, target_scope = extract_sync_params(message)
+    source_target, limit, sync_filter, is_cancel, show_help, sync_mode, target_scope, caption_mode = extract_sync_params(message)
     if not source_target and fallback_chat_id and not show_help:
         source_target = fallback_chat_id
 
@@ -224,7 +250,13 @@ async def execute_sync_video_process(responder_client: Client, message: Message,
         return
 
     if show_help or not source_target:
-        await message.reply_text(SYNC_VID_HELP_TEXT, reply_markup=build_reply_keyboard())
+        cap_curr = db.get_setting("sync_caption_mode", "tags")
+        cap_badge = "📝 Giữ nguyên bài viết" if cap_curr == "full" else "🏷 Chỉ giữ Tag"
+        help_markup = InlineKeyboardMarkup([
+            [InlineKeyboardButton(f"⚙️ Tùy chọn Caption hiện tại: {cap_badge}", callback_data="open_sync_cap_menu")],
+            [InlineKeyboardButton("❌ Đóng", callback_data="kp_close")]
+        ])
+        await message.reply_text(SYNC_VID_HELP_TEXT, reply_markup=help_markup)
         return
 
     if SYNC_TASK_STATE["is_running"]:
@@ -302,12 +334,14 @@ async def execute_sync_video_process(responder_client: Client, message: Message,
     filter_summary = sync_filter.get_summary() if sync_filter else "Không lọc"
     filter_block = f"\n🔍 <b>Bộ lọc:</b> {filter_summary}" if not sync_filter.is_empty() else ""
     mode_label = "⚡ <b>Copy Siêu Tốc</b> (Chính chủ, không nhãn Forward)" if sync_mode == "copy" else "💾 <b>Re-Upload Độc Quyền</b> (Tải về VPS ➔ Upload mới 100%)"
+    cap_label = "📝 Giữ nguyên bài viết" if caption_mode == "full" else "🏷 Chỉ giữ lại Hashtag"
 
     status_msg = await check_msg.edit_text(
         f"🔄 <b>BẮT ĐẦU ĐỒNG BỘ VIDEO ➔ TOPIC MOVIE</b>\n"
         f"──────────────────────\n"
         f"📍 <b>Nguồn:</b> <b>{html.escape(source_title)}</b> {source_username} (<code>{actual_source_id}</code>)\n"
         f"⚙️ <b>Cơ chế:</b> {mode_label}\n"
+        f"📝 <b>Caption:</b> {cap_label}\n"
         f"🎯 <b>Chế độ:</b> Quét video/phim ({scope_desc}){limit_desc}{filter_block}{linked_info}\n"
         f"👥 <b>Nhóm đích:</b> <code>{target_group_id}</code>\n"
         f"🎬 <b>Topic Movie:</b> <code>{target_topic_id}</code>{mode_notice}\n"
@@ -346,10 +380,15 @@ async def execute_sync_video_process(responder_client: Client, message: Message,
                             seen_keys.add(dedup_key)
 
                             raw_c = msg.caption or msg.text or ""
+                            if caption_mode == "full":
+                                final_c = raw_c[:2000] if len(raw_c) > 2000 else raw_c
+                            else:
+                                final_c = extract_tags_only_caption(raw_c)
+
                             video_items.append({
                                 "chat_id": s_id,
                                 "id": msg.id,
-                                "caption": extract_tags_only_caption(raw_c)
+                                "caption": final_c
                             })
                             if limit and len(video_items) >= limit:
                                 break
@@ -418,13 +457,14 @@ async def execute_sync_video_process(responder_client: Client, message: Message,
                     clean_tags = item["caption"]
                     copied_ok = False
 
-                    # Cách 1: Ưu tiên copy_message để vừa xóa nhãn forward vừa chỉ giữ lại tag
+                    # Cách 1: Ưu tiên copy_message để vừa xóa nhãn forward vừa áp dụng caption_mode
                     try:
+                        target_caption = None if caption_mode == "full" else (clean_tags if clean_tags else "")
                         await user.copy_message(
                             chat_id=target_group_id,
                             from_chat_id=vid_chat_id,
                             message_id=vid_id,
-                            caption=clean_tags,
+                            caption=target_caption,
                             reply_to_message_id=target_topic_id
                         )
                         forwarded_count += 1
@@ -432,11 +472,12 @@ async def execute_sync_video_process(responder_client: Client, message: Message,
                     except errors.FloodWait as fw:
                         await asyncio.sleep(fw.value + 1)
                         try:
+                            target_caption = None if caption_mode == "full" else (clean_tags if clean_tags else "")
                             await user.copy_message(
                                 chat_id=target_group_id,
                                 from_chat_id=vid_chat_id,
                                 message_id=vid_id,
-                                caption=clean_tags,
+                                caption=target_caption,
                                 reply_to_message_id=target_topic_id
                             )
                             forwarded_count += 1
@@ -450,7 +491,7 @@ async def execute_sync_video_process(responder_client: Client, message: Message,
                         # Fallback nếu copy_message qua file_id lỗi: Dùng ForwardMessages + edit_message_caption
                         try:
                             from_peer = await user.resolve_peer(vid_chat_id)
-                            drop_cap = (clean_tags == "")
+                            drop_cap = (caption_mode == "tags" and not clean_tags)
                             r = await user.invoke(
                                 raw.functions.messages.ForwardMessages(
                                     to_peer=to_peer,
@@ -464,7 +505,7 @@ async def execute_sync_video_process(responder_client: Client, message: Message,
                             )
                             forwarded_count += 1
                             copied_ok = True
-                            if clean_tags and hasattr(r, "updates"):
+                            if caption_mode == "tags" and clean_tags and hasattr(r, "updates"):
                                 for u in r.updates:
                                     msg_obj = getattr(u, "message", None)
                                     if msg_obj and getattr(msg_obj, "id", None):
@@ -491,13 +532,14 @@ async def execute_sync_video_process(responder_client: Client, message: Message,
                     if now - last_update > 3.0 or (forwarded_count + error_count) == total_videos:
                         last_update = now
                         pct = int((forwarded_count + error_count) / total_videos * 100)
+                        cap_note = "Giữ nguyên bài viết" if caption_mode == "full" else "Chỉ giữ lại tag"
                         try:
                             await status_msg.edit_text(
                                 f"⚡ <b>Đang Copy Siêu Tốc sang Topic Movie:</b>\n"
                                 f"──────────────────────\n"
                                 f"📍 <b>Nguồn:</b> <b>{html.escape(source_title)}</b>\n"
                                 f"🎬 <b>Tiến độ:</b> <code>{forwarded_count}/{total_videos}</code> (<b>{pct}%</b>)\n"
-                                f"🏷 <b>Caption:</b> <i>Đã xóa sạch bài gốc, chỉ giữ lại tag</i>\n"
+                                f"📝 <b>Caption:</b> <i>{cap_note}</i>\n"
                                 f"⚠️ <b>Lỗi:</b> <code>{error_count}</code>\n"
                                 f"⏱ <b>Thời gian:</b> <code>{int(now - start_time)}s</code>",
                                 reply_markup=InlineKeyboardMarkup([[
@@ -536,7 +578,9 @@ async def execute_sync_video_process(responder_client: Client, message: Message,
                         if not src_msg or not is_video_message(src_msg):
                             continue
 
-                        caption = item["caption"] or extract_tags_only_caption(src_msg.caption or src_msg.text or "")
+                        caption = item["caption"]
+                        if not caption and caption_mode == "full":
+                            caption = src_msg.caption or src_msg.text or ""
                         file_size = get_message_file_size(src_msg)
                         duration_hint = get_message_duration(src_msg)
                         size_str = f" ({format_bytes(file_size)})" if file_size > 0 else ""
@@ -600,28 +644,43 @@ async def execute_sync_video_process(responder_client: Client, message: Message,
                             "supports_streaming": True,
                             "reply_to_message_id": target_topic_id
                         }
-                        uploader = bot if bot and str(target_group_id).lower() != "me" else user
+                        chosen_engine = db.get_uploader_engine()
+                        if str(target_group_id).lower() == "me":
+                            uploader = user
+                        elif chosen_engine == "user":
+                            uploader = user
+                        else:
+                            uploader = bot if bot else user
+
+                        secondary_uploader = None
+                        if str(target_group_id).lower() != "me":
+                            secondary_uploader = user if uploader == bot else (bot if bot else None)
+
                         try:
                             await uploader.send_video(**upload_kwargs)
                             forwarded_count += 1
                         except Exception as upload_err:
-                            if uploader == bot and str(target_group_id).lower() != "me":
+                            fallback_done = False
+                            if secondary_uploader is not None:
                                 try:
-                                    await user.send_video(**upload_kwargs)
+                                    await secondary_uploader.send_video(**upload_kwargs)
                                     forwarded_count += 1
-                                except Exception as ue:
+                                    fallback_done = True
+                                except Exception as se:
                                     if "reply_to_message_id" in upload_kwargs:
                                         upload_kwargs.pop("reply_to_message_id", None)
-                                        await user.send_video(**upload_kwargs)
+                                        await secondary_uploader.send_video(**upload_kwargs)
                                         forwarded_count += 1
+                                        fallback_done = True
                                     else:
-                                        raise ue
-                            elif "reply_to_message_id" in upload_kwargs:
-                                upload_kwargs.pop("reply_to_message_id", None)
-                                await uploader.send_video(**upload_kwargs)
-                                forwarded_count += 1
-                            else:
-                                raise upload_err
+                                        raise se
+                            if not fallback_done:
+                                if "reply_to_message_id" in upload_kwargs:
+                                    upload_kwargs.pop("reply_to_message_id", None)
+                                    await uploader.send_video(**upload_kwargs)
+                                    forwarded_count += 1
+                                else:
+                                    raise upload_err
 
                     except Exception as ex:
                         error_count += 1
@@ -656,6 +715,7 @@ async def execute_sync_video_process(responder_client: Client, message: Message,
                 f"──────────────────────\n"
                 f"📍 <b>Nguồn quét:</b> <b>{html.escape(source_title)}</b>\n"
                 f"⚡ <b>Cơ chế:</b> <b>{mode_lbl}</b>\n"
+                f"📝 <b>Caption:</b> <b>{cap_label}</b>\n"
                 f"🎬 <b>Tổng video thành công:</b> <code>{forwarded_count}/{total_videos}</code>{filter_note}\n"
                 f"⚠️ <b>Thất bại:</b> <code>{error_count}</code>\n"
                 f"⏱ <b>Tổng thời gian:</b> <code>{elapsed}s</code>\n"
@@ -699,3 +759,121 @@ async def cb_cancel_sync_saved(client: Client, callback_query: CallbackQuery):
         await callback_query.answer("Đang dừng đồng bộ...", show_alert=True)
     else:
         await callback_query.answer("Không có tiến trình nào đang chạy.", show_alert=False)
+
+
+def get_sync_cap_menu_text_and_markup():
+    curr_mode = db.get_setting("sync_caption_mode", "tags")
+    mode_text = "📝 Giữ nguyên bài viết (Full Message)" if curr_mode == "full" else "🏷 Chỉ giữ lại Hashtag (Tags Only)"
+
+    text = (
+        "⚙️ <b>CÀI ĐẶT CAPTION ĐỒNG BỘ (/sync & /reup)</b>\n"
+        "──────────────────────\n"
+        "Chọn cách xử lý nội dung văn bản (Caption) kèm video khi sao chép về Topic Movie:\n\n"
+        "1️⃣ <b>Giữ nguyên bài viết (Full Message):</b>\n"
+        "• Giữ trọn nội dung bài viết, tiêu đề, mô tả gốc kèm media.\n"
+        "• Phù hợp với kênh có tóm tắt phim, thông tin diễn viên, nội dung hay...\n\n"
+        "2️⃣ <b>Chỉ giữ lại Hashtag (Tags Only):</b>\n"
+        "• Tự động trích xuất và chỉ giữ lại các thẻ <code>#hashtag</code>.\n"
+        "• Xóa sạch toàn bộ văn bản dài, link quảng cáo rác của kênh nguồn.\n\n"
+        f"👉 <b>Chế độ mặc định hiện tại:</b> <b>{mode_text}</b>\n\n"
+        "💡 <i>Bạn cũng có thể chỉ định tạm thời cho từng lệnh bằng cách thêm từ khóa <code>full</code> hoặc <code>tags</code> vào sau câu lệnh /sync.</i>"
+    )
+
+    check_full = "✅ " if curr_mode == "full" else ""
+    check_tags = "✅ " if curr_mode == "tags" else ""
+
+    markup = InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton(f"{check_full}📝 Giữ nguyên bài", callback_data="sync_cap:full"),
+            InlineKeyboardButton(f"{check_tags}🏷 Chỉ giữ Tag", callback_data="sync_cap:tags")
+        ],
+        [
+            InlineKeyboardButton("📖 Hướng dẫn Sync", callback_data="open_sync_help"),
+            InlineKeyboardButton("🔙 Quay lại Menu", callback_data="menu_help")
+        ]
+    ])
+    return text, markup
+
+
+@bot.on_callback_query(filters.regex(r"^open_sync_cap_menu$"))
+async def cb_open_sync_cap_menu(client: Client, callback_query: CallbackQuery):
+    text, markup = get_sync_cap_menu_text_and_markup()
+    try:
+        await callback_query.message.edit_text(text, reply_markup=markup)
+    except Exception:
+        pass
+    await callback_query.answer()
+
+
+@bot.on_callback_query(filters.regex(r"^open_sync_help$"))
+async def cb_open_sync_help(client: Client, callback_query: CallbackQuery):
+    cap_curr = db.get_setting("sync_caption_mode", "tags")
+    cap_badge = "📝 Giữ nguyên bài viết" if cap_curr == "full" else "🏷 Chỉ giữ Tag"
+    help_markup = InlineKeyboardMarkup([
+        [InlineKeyboardButton(f"⚙️ Tùy chọn Caption hiện tại: {cap_badge}", callback_data="open_sync_cap_menu")],
+        [InlineKeyboardButton("❌ Đóng", callback_data="kp_close")]
+    ])
+    try:
+        await callback_query.message.edit_text(SYNC_VID_HELP_TEXT, reply_markup=help_markup)
+    except Exception:
+        pass
+    await callback_query.answer()
+
+
+@bot.on_callback_query(filters.regex(r"^sync_cap:(full|tags)$"))
+async def cb_set_sync_caption_mode(client: Client, callback_query: CallbackQuery):
+    new_mode = callback_query.matches[0].group(1)
+    db.set_setting("sync_caption_mode", new_mode)
+
+    toast = "Đã chọn: Giữ nguyên bài viết!" if new_mode == "full" else "Đã chọn: Chỉ giữ lại Tag!"
+    await callback_query.answer(f"✅ {toast}", show_alert=False)
+
+    text, markup = get_sync_cap_menu_text_and_markup()
+    try:
+        await callback_query.message.edit_text(text, reply_markup=markup)
+    except Exception:
+        pass
+
+
+SYNC_CAPTION_COMMANDS = ["sync_caption", "sync_cap", "synccap", "sync_caption_mode"]
+
+
+@bot.on_message(filters.command(SYNC_CAPTION_COMMANDS))
+async def bot_cmd_sync_caption(client: Client, message: Message):
+    text_content = getattr(message, "text", "") or ""
+    parts = text_content.split()
+    if len(parts) > 1:
+        arg = parts[1].lower()
+        if arg in ["full", "keep_msg", "giutin", "giu_tin", "1"]:
+            db.set_setting("sync_caption_mode", "full")
+            await message.reply_text("✅ Đã cài đặt mặc định: <b>📝 Giữ nguyên bài viết (Full Message)</b> khi /sync!")
+            return
+        elif arg in ["tags", "tag", "only_tags", "chitag", "chi_tag", "2"]:
+            db.set_setting("sync_caption_mode", "tags")
+            await message.reply_text("✅ Đã cài đặt mặc định: <b>🏷 Chỉ giữ lại Hashtag (Tags Only)</b> khi /sync!")
+            return
+
+    text, markup = get_sync_cap_menu_text_and_markup()
+    await message.reply_text(text, reply_markup=markup)
+
+
+@user.on_message((filters.me | filters.outgoing) & filters.command(SYNC_CAPTION_COMMANDS, prefixes=["/", "."]))
+async def user_cmd_sync_caption(client: Client, message: Message):
+    raw_text = getattr(message, "text", "") or ""
+    if message.chat.id in CONTROL_CHATS and raw_text.startswith("/"):
+        return
+
+    parts = raw_text.split()
+    if len(parts) > 1:
+        arg = parts[1].lower()
+        if arg in ["full", "keep_msg", "giutin", "giu_tin", "1"]:
+            db.set_setting("sync_caption_mode", "full")
+            await message.reply_text("✅ Đã cài đặt mặc định: <b>📝 Giữ nguyên bài viết (Full Message)</b> khi /sync!")
+            return
+        elif arg in ["tags", "tag", "only_tags", "chitag", "chi_tag", "2"]:
+            db.set_setting("sync_caption_mode", "tags")
+            await message.reply_text("✅ Đã cài đặt mặc định: <b>🏷 Chỉ giữ lại Hashtag (Tags Only)</b> khi /sync!")
+            return
+
+    text, markup = get_sync_cap_menu_text_and_markup()
+    await message.reply_text(text, reply_markup=markup)
