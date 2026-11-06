@@ -118,7 +118,7 @@ class UploadTracker:
             raise asyncio.CancelledError()
 
         now = time.time()
-        if now - self.last_update < 4.0 and current != total:
+        if now - self.last_update < 5.5 and current != total:
             return
 
         dt = now - self.last_update if self.last_update > 0 else (now - self.start_time)
@@ -407,7 +407,7 @@ async def run_pipeline_job(job: DownloadJob):
     def sync_progress_callback(text_to_show):
         nonlocal last_progress_edit, is_editing_progress
         now = time.time()
-        if is_editing_progress or (now - last_progress_edit < 4.0):
+        if is_editing_progress or (now - last_progress_edit < 5.5):
             return
         last_progress_edit = now
 

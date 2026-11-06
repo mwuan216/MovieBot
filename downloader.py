@@ -778,7 +778,7 @@ def download_stream(stream_url: str, referer_url: str, origin_url: str = "", coo
             return
         status = d.get('status')
         now = time.time()
-        if now - last_update_time[0] < 4.5 and status != 'finished':
+        if now - last_update_time[0] < 5.5 and status != 'finished':
             return
         last_update_time[0] = now
 

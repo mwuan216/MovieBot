@@ -32,7 +32,7 @@ bot = Client(
     bot_token=config.BOT_TOKEN,
     parse_mode=ParseMode.HTML,
     workers=16,
-    sleep_threshold=120
+    sleep_threshold=10
 )
 
 # 2. user: Userbot MTProto
