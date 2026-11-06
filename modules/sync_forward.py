@@ -626,7 +626,7 @@ async def execute_sync_video_process(responder_client: Client, message: Message,
                             error_count += 1
 
                         now = time.time()
-                        if now - last_update > 3.0 or (limit and forwarded_count >= limit):
+                        if now - last_update > 6.0 or (limit and forwarded_count >= limit):
                             last_update = now
                             skip_line = f"\n⏭ <b>Đã bỏ qua (đã gửi trước đó):</b> <code>{skipped_synced_count}</code> video" if skipped_synced_count > 0 else ""
                             try:
@@ -645,7 +645,18 @@ async def execute_sync_video_process(responder_client: Client, message: Message,
                             except Exception:
                                 pass
 
-                        await asyncio.sleep(0.3)
+                        # Nhịp nghỉ thông minh (Adaptive Anti-Flood Pacing) bảo vệ tài khoản Userbot khi kéo hàng nghìn video:
+                        # - 20 video đầu (burst): 0.8s/video
+                        # - 21 -> 100 video: 1.5s/video
+                        # - Trên 100 video: 2.2s/video + nghỉ giải lao 5s sau mỗi 50 video để tránh chạm ngưỡng FloodWait liên hoàn
+                        if forwarded_count > 0 and forwarded_count % 50 == 0:
+                            await asyncio.sleep(5.0)
+                        elif forwarded_count <= 20:
+                            await asyncio.sleep(0.8)
+                        elif forwarded_count <= 100:
+                            await asyncio.sleep(1.5)
+                        else:
+                            await asyncio.sleep(2.2)
 
                     else:
                         # sync_mode == "reup" (Tải về -> Upload mới hoàn toàn ngay khi quét thấy)
