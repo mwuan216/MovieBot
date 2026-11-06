@@ -317,7 +317,10 @@ async def enqueue_download_job(client: Client, message: Message, task: dict, sel
         trim_info = f"\n✂️ Cắt phân đoạn{part_badge}: <code>{trim_start} -> {trim_end}</code>{dur_info}"
 
     max_concurrent = get_max_concurrent_downloads()
-    active_count = len([j for j in ACTIVE_JOBS.values() if not j.is_cancelled() and j.state == "DOWNLOADING"])
+    if getattr(config, "STRICT_SEQUENTIAL_MODE", True):
+        active_count = len([j for j in ACTIVE_JOBS.values() if not j.is_cancelled() and j.state in ("DOWNLOADING", "WAITING_UPLOAD", "UPLOADING")])
+    else:
+        active_count = len([j for j in ACTIVE_JOBS.values() if not j.is_cancelled() and j.state == "DOWNLOADING"])
     queued_count = sum(1 for j in ALL_JOBS.values() if j.state == "QUEUED" and not j.is_cancelled())
 
     cancel_markup = get_job_cancel_markup(job_id)
@@ -582,8 +585,9 @@ async def run_pipeline_job(job: DownloadJob):
             except Exception:
                 pass
 
-        # Danh thuc dispatcher de tiep tuc tai job ke tiep vao SSD buffer
-        QUEUE_NOTIFY_EVENT.set()
+        if not getattr(config, "STRICT_SEQUENTIAL_MODE", True):
+            # Chi danh thuc dispatcher tai tiep vao SSD buffer neu khong o che do tuan tu chat che
+            QUEUE_NOTIFY_EVENT.set()
 
         # ---------------- GIAI ĐOẠN 2: UPLOAD TUẦN TỰ ----------------
         async with UPLOAD_LOCK:
@@ -952,17 +956,43 @@ async def queue_worker_loop():
             ]
             queued_jobs.sort(key=lambda x: getattr(x, "created_at", 0))
 
-            # Cho phep dem truoc toi da 5 job tren SSD cho upload
-            MAX_PENDING_BUFFER = 5
             total, used, free = shutil.disk_usage(config.DOWNLOAD_DIR)
             free_gb = free / (1024 ** 3)
 
-            # Phanh an toan: Neu dia trong < 4GB hoac buffer da day (5 job), doi upload xong de don dia
-            if (len(pending_uploads) >= MAX_PENDING_BUFFER or free_gb < MIN_FREE_DISK_GB) and len(active_downloading) >= 1:
-                await asyncio.sleep(2)
-                continue
+            is_strict = getattr(config, "STRICT_SEQUENTIAL_MODE", True)
+            if is_strict:
+                # Che do tuan tu tuyet doi: Chi xu ly 1 job duy nhat tai 1 thoi diem
+                # Dang co job tai HOAC dang upload -> bat buoc cho hoan tat giai phong o dia
+                all_active = [
+                    j for j in ACTIVE_JOBS.values()
+                    if not j.is_cancelled() and j.state in ("DOWNLOADING", "WAITING_UPLOAD", "UPLOADING")
+                ]
+                if len(all_active) >= 1 or free_gb < MIN_FREE_DISK_GB:
+                    try:
+                        await asyncio.wait_for(QUEUE_NOTIFY_EVENT.wait(), timeout=2.0)
+                    except asyncio.TimeoutError:
+                        pass
+                    finally:
+                        QUEUE_NOTIFY_EVENT.clear()
+                    continue
 
-            if len(active_downloading) < max_concurrent and len(pending_uploads) < MAX_PENDING_BUFFER and free_gb >= MIN_FREE_DISK_GB and queued_jobs:
+                can_start = bool(queued_jobs)
+                mode_tag = "tuần tự (1 job/lần)"
+            else:
+                # Che do dem truoc SSD buffer (cho Laptop / may co o cung lon)
+                MAX_PENDING_BUFFER = 5
+                if (len(pending_uploads) >= MAX_PENDING_BUFFER or free_gb < MIN_FREE_DISK_GB) and len(active_downloading) >= 1:
+                    await asyncio.sleep(2)
+                    continue
+
+                can_start = (len(active_downloading) < max_concurrent and
+                             len(pending_uploads) < MAX_PENDING_BUFFER and
+                             free_gb >= MIN_FREE_DISK_GB and
+                             queued_jobs)
+                slot_num = len(active_downloading) + 1
+                mode_tag = f"song song (Slot {slot_num}/{max_concurrent})" if max_concurrent > 1 else "tuần tự (1 job/lần)"
+
+            if can_start and queued_jobs:
                 job = queued_jobs[0]
                 if job.is_cancelled():
                     job.state = "CANCELLED"
@@ -973,8 +1003,6 @@ async def queue_worker_loop():
                 job.state = "DOWNLOADING"
                 job.download_started_at = time.time()
                 cancel_markup = get_job_cancel_markup(job.job_id)
-                slot_num = len(active_downloading) + 1
-                mode_tag = f"song song (Slot {slot_num}/{max_concurrent})" if max_concurrent > 1 else "tuần tự (1 job/lần)"
 
                 start_text = (
                     f"🚀 <b>[Job #{job.job_id}] Bắt đầu tải {mode_tag}!</b>\n"
