@@ -1053,6 +1053,8 @@ async def cmd_download_range(client: Client, message: Message):
             mode_chosen = "seq"
         elif a_low in SOURCE_LABELS:
             source = a_low
+        elif a_low in ("kkphim", "phimapi"):
+            source = "phimapi"
         elif a_low in ("force", "re-download", "redownload"):
             force_download = True
         elif re.match(r"^(2160|1440|1080|720|480|360|4k|2k|fhd|hd|sd)p?$", a_low):
@@ -2381,3 +2383,66 @@ async def cmd_crawl_pull(client: Client, message: Message):
             source=source
         )
     )
+
+
+_RECENT_MWPLAYER_BRIDGES: Dict[str, float] = {}
+
+
+@user.on_message(ALLOWED_GROUP_FILTER & filters.text)
+async def bridge_mwplayer_bot_api_request(client: Client, message: Message):
+    """
+    Khi TMPlayer/MWPlayer g?i th?ng b?o qua Bot API (do TDLib tr?n ?i?n tho?i ch?a s?n s?ng),
+    Telegram kh?ng chuy?n ti?p tin nh?n t? Bot sang Bot.
+    Userbot (user_laptop) s? b?t b?n tin [MWPlayer] v? k?ch ho?t l?nh /dl t??ng ?ng.
+    """
+    txt = message.text or ""
+    if "[MWPlayer] Y?u c?u k?o phim v? Tele Cloud" not in txt:
+        return
+
+    cmds = re.findall(r"(/dl@[A-Za-z0-9_]+\s+[^\r\n]+)", txt)
+    if not cmds:
+        return
+
+    now = time.time()
+    await asyncio.sleep(2.5)
+
+    my_bot_uname = ""
+    try:
+        me_bot = await bot.get_me()
+        my_bot_uname = (me_bot.username or "").lower()
+    except Exception:
+        my_bot_uname = "movie_bot_laptop_bot"
+
+    for cmd_line in cmds:
+        cmd_clean = cmd_line.strip()
+        dedup_key = cmd_clean.lower()
+        if now - _RECENT_MWPLAYER_BRIDGES.get(dedup_key, 0) < 30:
+            continue
+        _RECENT_MWPLAYER_BRIDGES[dedup_key] = now
+
+        parts = cmd_clean.split()
+        if len(parts) < 3:
+            continue
+        target_bot = parts[0].split("@")[-1].lower() if "@" in parts[0] else ""
+        slug_val = parts[1].strip()
+
+        from modules.core import active_jobs
+        if any(slug_val in (getattr(j, "url", "") or "") or slug_val in (getattr(j, "file_prefix", "") or "") for j in active_jobs.values()):
+            continue
+
+        if target_bot == my_bot_uname:
+            try:
+                message.text = cmd_clean
+                await cmd_download_range(bot, message)
+            except Exception as e_local:
+                logger.warning(f"[MWPlayer Bridge] L?i ch?y l?nh local {cmd_clean}: {e_local}")
+        else:
+            try:
+                thread_id = getattr(message, "message_thread_id", None) or getattr(message, "topic_id", None)
+                send_kwargs = {"chat_id": message.chat.id, "text": cmd_clean}
+                if thread_id:
+                    send_kwargs["message_thread_id"] = thread_id
+                await user.send_message(**send_kwargs)
+            except Exception as e_relay:
+                logger.warning(f"[MWPlayer Bridge] L?i relay l?nh {cmd_clean}: {e_relay}")
+
