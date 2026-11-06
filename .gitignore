@@ -13,6 +13,7 @@ env/
 *.session-journal
 *.session-journal*
 *.session*
+auth_state.json
 cookies.txt
 *.cookie
 
