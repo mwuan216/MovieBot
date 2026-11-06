@@ -24,6 +24,9 @@ BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "8918652646:AAH_htJd3yoe35_2L3YWFdXt
 _raw_admins = os.getenv("ADMIN_USER_IDS", "")
 ADMIN_USER_IDS = [int(x.strip()) for x in _raw_admins.split(",") if x.strip().isdigit()]
 
+BOT_SESSION_NAME = os.getenv("BOT_SESSION_NAME", "my_bot_ui")
+USERBOT_SESSION_NAME = os.getenv("USERBOT_SESSION_NAME", "my_movie_vault")
+
 DOWNLOAD_DIR = os.path.join(BASE_DIR, "downloads")
 FFMPEG_TEMP_DIR = os.path.join(BASE_DIR, "ffmpeg_temp")
 

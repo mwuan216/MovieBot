@@ -5,6 +5,8 @@ __pycache__/
 venv/
 env/
 .env/
+.env
+.env.*
 
 # Telegram Sessions & Credentials (thông tin đăng nhập máy chủ/cá nhân)
 *.session

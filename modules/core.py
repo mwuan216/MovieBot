@@ -21,7 +21,7 @@ db.init_db()
 # Dual-Engine Clients:
 # 1. bot: Telegram Bot tạo từ BotFather
 bot = Client(
-    "my_bot_ui",
+    config.BOT_SESSION_NAME,
     api_id=config.API_ID,
     api_hash=config.API_HASH,
     bot_token=config.BOT_TOKEN,
@@ -32,7 +32,7 @@ bot = Client(
 
 # 2. user: Userbot MTProto
 user = Client(
-    "my_movie_vault",
+    config.USERBOT_SESSION_NAME,
     api_id=config.API_ID,
     api_hash=config.API_HASH,
     parse_mode=ParseMode.HTML,
