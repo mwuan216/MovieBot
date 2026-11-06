@@ -701,3 +701,73 @@ def get_all_persistent_jobs() -> list:
                 "created_at": r[7] or 0.0
             })
         return result
+
+
+
+# ==========================================================
+# SYNCED VIDEOS HISTORY (CHỐNG FORWARD TRÙNG LẶP KHI /SYNC)
+# ==========================================================
+
+def init_synced_videos_table():
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS synced_videos (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                dest_key TEXT NOT NULL,
+                source_chat_id INTEGER NOT NULL,
+                source_msg_id INTEGER NOT NULL,
+                file_unique_id TEXT,
+                synced_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(dest_key, source_chat_id, source_msg_id)
+            )
+        """)
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_synced_dest_msg ON synced_videos(dest_key, source_chat_id, source_msg_id);")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_synced_dest_fuid ON synced_videos(dest_key, file_unique_id);")
+        conn.commit()
+
+
+try:
+    init_synced_videos_table()
+except Exception:
+    pass
+
+
+def record_synced_video(dest_key: str, source_chat_id: int, source_msg_id: int, file_unique_id: str = None):
+    """Ghi nhận video đã được forward/reup thành công về đích dest_key để không bao giờ gửi trùng lại"""
+    try:
+        with get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                INSERT OR REPLACE INTO synced_videos (dest_key, source_chat_id, source_msg_id, file_unique_id)
+                VALUES (?, ?, ?, ?)
+            """, (str(dest_key), int(source_chat_id), int(source_msg_id), str(file_unique_id or "")))
+            conn.commit()
+    except Exception:
+        pass
+
+
+def get_synced_video_keys(dest_key: str) -> tuple[set, set]:
+    """
+    Lấy tập hợp các video đã từng được đồng bộ về dest_key.
+    Trả về: (synced_msg_pairs, synced_file_uids)
+      - synced_msg_pairs: set of (source_chat_id, source_msg_id)
+      - synced_file_uids: set of file_unique_id
+    """
+    msg_pairs = set()
+    file_uids = set()
+    try:
+        with get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                SELECT source_chat_id, source_msg_id, file_unique_id
+                FROM synced_videos
+                WHERE dest_key = ?
+            """, (str(dest_key),))
+            for s_cid, s_mid, f_uid in cursor.fetchall():
+                msg_pairs.add((int(s_cid), int(s_mid)))
+                if f_uid:
+                    file_uids.add(str(f_uid))
+    except Exception:
+        pass
+    return msg_pairs, file_uids
