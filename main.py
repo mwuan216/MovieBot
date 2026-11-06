@@ -31,7 +31,7 @@ except ImportError:
     psutil = None
 
 import config
-from pyrogram import idle
+from pyrogram import idle, errors
 from downloader import format_bytes
 from sniffer import cleanup_zombie_playwright_browsers, PlaywrightPool
 
@@ -110,6 +110,34 @@ async def send_startup_notification(resumed_stats: dict = None):
         print(f"[send_startup_notification] {e}", flush=True)
 
 
+async def _start_client_with_auto_relogin(client, session_name: str, label: str):
+    """Khởi động Pyrogram Client, tự động xóa file .session cũ nếu bị đăng xuất (SessionRevoked / AuthKeyUnregistered) để đăng nhập lại"""
+    try:
+        await client.start()
+    except (
+        errors.AuthKeyUnregistered,
+        errors.SessionRevoked,
+        errors.UserDeactivated,
+        errors.UserDeactivatedBan,
+        errors.AuthKeyDuplicated,
+    ) as auth_err:
+        print(f"\n[!] Phiên đăng nhập {label} ({session_name}) đã hết hạn hoặc bị đăng xuất ({type(auth_err).__name__}).", flush=True)
+        print(f"[*] Đang xóa file session cũ để tiến hành đăng nhập lại...", flush=True)
+        try:
+            await client.disconnect()
+        except Exception:
+            pass
+        base_dir = os.path.dirname(os.path.abspath(__file__))
+        for ext in [".session", ".session-journal", ".session-wal", ".session-shm"]:
+            p = os.path.join(base_dir, f"{session_name}{ext}")
+            if os.path.exists(p):
+                try:
+                    os.remove(p)
+                except Exception:
+                    pass
+        await client.start()
+
+
 async def main():
     sync_gemini_creds()
     ensure_keyring_credential()
@@ -137,8 +165,8 @@ async def main():
 
     cleanup_zombie_playwright_browsers()
 
-    await bot.start()
-    await user.start()
+    await _start_client_with_auto_relogin(bot, config.BOT_SESSION_NAME, "Bot")
+    await _start_client_with_auto_relogin(user, config.USERBOT_SESSION_NAME, "Userbot")
     await register_bot_commands(bot)
     try:
         from modules.core import ensure_userbot_in_destinations
