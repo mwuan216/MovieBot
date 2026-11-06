@@ -7,7 +7,7 @@ except RuntimeError:
     asyncio.set_event_loop(asyncio.new_event_loop())
 import logging
 import pyrogram.utils
-from pyrogram import Client, filters
+from pyrogram import Client, filters, errors
 from pyrogram.enums import ParseMode
 
 import config
@@ -112,4 +112,97 @@ class TTLCache(dict):
 
 SNIFFED_TASKS = TTLCache(max_size=100, ttl_seconds=3600)
 SNIFFED_TASKS_BY_MSG = TTLCache(max_size=300, ttl_seconds=3600)
+
+
+async def ensure_userbot_in_chat(chat_id_or_username: int | str) -> bool:
+    """
+    Đảm bảo tài khoản Userbot có thể resolve và truy cập chat_id_or_username.
+    - Nếu là username/link công khai: thử get_chat, nếu chưa join thì join_chat.
+    - Nếu là ID số (như -1004495574377) mà Userbot chưa có trong peers / chưa join:
+      nhờ Bot tạo invite link và cho Userbot tự động tham gia.
+    """
+    try:
+        await user.get_chat(chat_id_or_username)
+        return True
+    except Exception as e:
+        logger.info(f"[Core] Userbot get_chat({chat_id_or_username}) chưa thành công: {e}. Đang thử tự động tham gia...")
+
+    # Nếu là public username hoặc invite link:
+    if isinstance(chat_id_or_username, str) and not str(chat_id_or_username).startswith("-100"):
+        try:
+            await user.join_chat(chat_id_or_username)
+            logger.info(f"[Core] Userbot đã tham gia kênh/nhóm công khai {chat_id_or_username}")
+            return True
+        except errors.UserAlreadyParticipant:
+            return True
+        except Exception as join_err:
+            logger.warning(f"[Core] Userbot join {chat_id_or_username} thất bại: {join_err}")
+
+    # Cách 1: Cho Userbot tương tác với Bot để Bot nhận diện peer, sau đó Bot add Userbot vào group
+    try:
+        user_me = await user.get_me()
+        bot_me = await bot.get_me()
+        if bot_me and getattr(bot_me, "username", None):
+            try:
+                await user.send_message(f"@{bot_me.username}", "/start")
+            except Exception:
+                pass
+        await bot.add_chat_members(chat_id_or_username, user_me.id)
+        logger.info(f"[Core] Bot đã add Userbot ({user_me.id}) vào nhóm {chat_id_or_username} thành công!")
+        await user.get_chat(chat_id_or_username)
+        return True
+    except errors.UserAlreadyParticipant:
+        return True
+    except Exception as add_err:
+        logger.warning(f"[Core] Bot add_chat_members failed: {add_err}, trying invite link...")
+
+    # Gỡ ban nếu Userbot từng bị cấm/kick trong nhóm (khắc phục lỗi Telegram trả về INVITE_HASH_EXPIRED và CHANNEL_INVALID)
+    try:
+        user_me = await user.get_me()
+        await bot.unban_chat_member(chat_id_or_username, user_me.id)
+        logger.info(f"[Core] Đã kiểm tra và gỡ cấm (unban) Userbot {user_me.id} trong {chat_id_or_username}")
+    except Exception as unban_err:
+        logger.debug(f"[Core] Unban note: {unban_err}")
+
+    # Cách 2: Dùng primary invite link của chat từ Bot
+    try:
+        chat = await bot.get_chat(chat_id_or_username)
+        link = getattr(chat, "invite_link", None)
+        if not link:
+            link = await bot.export_chat_invite_link(chat_id_or_username)
+        if link:
+            logger.warning(f"[Core] Trying join via link: {link}")
+            await user.join_chat(link)
+            logger.warning(f"[Core] Userbot successfully joined {chat_id_or_username} via link!")
+            await user.get_chat(chat_id_or_username)
+            return True
+    except errors.UserAlreadyParticipant:
+        return True
+    except Exception as inv_err:
+        logger.warning(f"[Core] Không thể cho Userbot join {chat_id_or_username}: {inv_err}")
+
+    return False
+
+
+async def ensure_userbot_in_destinations():
+    """Tự động cho Userbot tham gia các nhóm control và kho phim đích khi khởi động"""
+    target_chats = set()
+    if config.CONTROL_GROUP_ID:
+        target_chats.add(config.CONTROL_GROUP_ID)
+    
+    topics = db.get_topic_destinations()
+    for k in ["movie_group_id", "group_id"]:
+        val = topics.get(k)
+        if val:
+            try:
+                target_chats.add(int(val))
+            except ValueError:
+                target_chats.add(val)
+                
+    for c_id in target_chats:
+        try:
+            await ensure_userbot_in_chat(c_id)
+        except Exception as e:
+            logger.warning(f"[Core] Lỗi kiểm tra Userbot tham gia {c_id}: {e}")
+
 

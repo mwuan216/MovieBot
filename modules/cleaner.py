@@ -396,6 +396,8 @@ async def execute_clean_source(client: Client, message: Message):
     )
 
     try:
+        from modules.core import ensure_userbot_in_chat
+        await ensure_userbot_in_chat(dest_group_id)
         chat_obj = await user.get_chat(dest_group_id)
         peer = await user.resolve_peer(chat_obj.id)
     except Exception:

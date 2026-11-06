@@ -9,6 +9,7 @@ import re
 import html
 import time
 import asyncio
+import logging
 from pyrogram import Client, filters, raw, errors
 from pyrogram.enums import ChatType
 from pyrogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery
@@ -23,7 +24,9 @@ from modules.utils import (
     format_time,
     format_bytes,
 )
-from modules.core import bot, user, CONTROL_CHATS, ALLOWED_GROUP_FILTER
+from modules.core import bot, user, CONTROL_CHATS, ALLOWED_GROUP_FILTER, ensure_userbot_in_chat
+
+logger = logging.getLogger("MovieBot.Sync")
 from modules.helpers import build_reply_keyboard
 from modules.filters import (
     SyncFilter,
@@ -274,8 +277,20 @@ async def execute_sync_video_process(responder_client: Client, message: Message,
         target_group_id = -1004495574377
         target_topic_id = 317
 
+    # Đảm bảo Userbot có thể resolve và truy cập nhóm đích
+    await ensure_userbot_in_chat(target_group_id)
+
     check_msg = await message.reply_text("⏳ Đang kết nối và kiểm tra kênh nguồn...")
     try:
+        # Nếu là username hoặc invite link: cho Userbot tham gia trước để nạp access_hash
+        if isinstance(source_target, str) and not str(source_target).startswith("-100"):
+            try:
+                await user.join_chat(source_target)
+            except errors.UserAlreadyParticipant:
+                pass
+            except Exception:
+                pass
+
         src_chat = await user.get_chat(source_target)
         actual_source_id = src_chat.id
         source_title = src_chat.title or src_chat.first_name or str(src_chat.id)
@@ -443,8 +458,13 @@ async def execute_sync_video_process(responder_client: Client, message: Message,
             try:
                 chat_obj = await user.get_chat(target_group_id)
                 to_peer = await user.resolve_peer(chat_obj.id)
-            except Exception:
-                to_peer = await user.resolve_peer(target_group_id)
+            except Exception as e_res:
+                logger.warning(f"[Sync] Userbot resolve peer {target_group_id} chưa thành công: {e_res}. Đang đảm bảo Userbot trong nhóm...")
+                await ensure_userbot_in_chat(target_group_id)
+                try:
+                    to_peer = await user.resolve_peer(target_group_id)
+                except Exception:
+                    to_peer = await bot.resolve_peer(target_group_id)
 
             if sync_mode == "copy":
                 is_restricted_err = False
@@ -483,47 +503,60 @@ async def execute_sync_video_process(responder_client: Client, message: Message,
                             forwarded_count += 1
                             copied_ok = True
                         except Exception as e_retry:
-                            print(f"[Copy retry error {vid_id}] {e_retry}", flush=True)
+                            logger.error(f"[Sync copy retry error {vid_id}] {e_retry}")
                     except errors.ChatForwardsRestricted:
                         is_restricted_err = True
                         break
                     except Exception as copy_err:
-                        # Fallback nếu copy_message qua file_id lỗi: Dùng ForwardMessages + edit_message_caption
+                        # Fallback 1: Thử dùng bot.copy_message nếu có thể
                         try:
-                            from_peer = await user.resolve_peer(vid_chat_id)
-                            drop_cap = (caption_mode == "tags" and not clean_tags)
-                            r = await user.invoke(
-                                raw.functions.messages.ForwardMessages(
-                                    to_peer=to_peer,
-                                    from_peer=from_peer,
-                                    id=[vid_id],
-                                    random_id=[user.rnd_id()],
-                                    top_msg_id=target_topic_id,
-                                    drop_author=True,
-                                    drop_media_captions=drop_cap
-                                )
+                            target_caption = None if caption_mode == "full" else (clean_tags if clean_tags else "")
+                            await bot.copy_message(
+                                chat_id=target_group_id,
+                                from_chat_id=vid_chat_id,
+                                message_id=vid_id,
+                                caption=target_caption,
+                                reply_to_message_id=target_topic_id
                             )
                             forwarded_count += 1
                             copied_ok = True
-                            if caption_mode == "tags" and clean_tags and hasattr(r, "updates"):
-                                for u in r.updates:
-                                    msg_obj = getattr(u, "message", None)
-                                    if msg_obj and getattr(msg_obj, "id", None):
-                                        try:
-                                            await user.edit_message_caption(
-                                                chat_id=target_group_id,
-                                                message_id=msg_obj.id,
-                                                caption=clean_tags
-                                            )
-                                        except Exception:
-                                            pass
-                                        break
-                        except errors.ChatForwardsRestricted:
-                            is_restricted_err = True
-                            break
-                        except Exception as fwd_err:
-                            error_count += 1
-                            print(f"[Sync Copy/Forward Error {vid_id}] {fwd_err}", flush=True)
+                        except Exception:
+                            # Fallback 2: ForwardMessages qua raw API
+                            try:
+                                from_peer = await user.resolve_peer(vid_chat_id)
+                                drop_cap = (caption_mode == "tags" and not clean_tags)
+                                r = await user.invoke(
+                                    raw.functions.messages.ForwardMessages(
+                                        to_peer=to_peer,
+                                        from_peer=from_peer,
+                                        id=[vid_id],
+                                        random_id=[user.rnd_id()],
+                                        top_msg_id=target_topic_id,
+                                        drop_author=True,
+                                        drop_media_captions=drop_cap
+                                    )
+                                )
+                                forwarded_count += 1
+                                copied_ok = True
+                                if caption_mode == "tags" and clean_tags and hasattr(r, "updates"):
+                                    for u in r.updates:
+                                        msg_obj = getattr(u, "message", None)
+                                        if msg_obj and getattr(msg_obj, "id", None):
+                                            try:
+                                                await user.edit_message_caption(
+                                                    chat_id=target_group_id,
+                                                    message_id=msg_obj.id,
+                                                    caption=clean_tags
+                                                )
+                                            except Exception:
+                                                pass
+                                            break
+                            except errors.ChatForwardsRestricted:
+                                is_restricted_err = True
+                                break
+                            except Exception as fwd_err:
+                                error_count += 1
+                                logger.error(f"[Sync Copy/Forward Error {vid_id}] {fwd_err}")
 
                     if not copied_ok and not is_restricted_err:
                         error_count += 1
@@ -722,6 +755,7 @@ async def execute_sync_video_process(responder_client: Client, message: Message,
                 f"📂 <b>Đích đến:</b> Supergroup <code>{target_group_id}</code> (Topic #{target_topic_id}){linked_tip}"
             )
         except Exception as e:
+            logger.exception(f"[Sync] Lỗi trong tiến trình đồng bộ:")
             await status_msg.edit_text(f"❌ <b>Lỗi khi đồng bộ:</b> {html.escape(str(e))}")
         finally:
             SYNC_TASK_STATE["is_running"] = False

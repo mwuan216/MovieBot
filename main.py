@@ -140,6 +140,11 @@ async def main():
     await bot.start()
     await user.start()
     await register_bot_commands(bot)
+    try:
+        from modules.core import ensure_userbot_in_destinations
+        await ensure_userbot_in_destinations()
+    except Exception as e_init_peer:
+        print(f"[Init] Lỗi khởi tạo Userbot peer: {e_init_peer}", flush=True)
     resumed_stats = await resume_persistent_jobs()
     if resumed_stats.get("total", 0) > 0:
         print(f"[Auto-Resume] Restored {resumed_stats['total']} unfinished jobs ({resumed_stats['ready_upload']} ready for upload, {resumed_stats['queued']} queued).", flush=True)

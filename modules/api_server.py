@@ -237,6 +237,13 @@ class MovieApiServer:
                 topic_id = 317
 
             count = 0
+            # Đảm bảo Userbot có thể resolve và truy cập group_id
+            try:
+                from modules.core import ensure_userbot_in_chat
+                await ensure_userbot_in_chat(group_id)
+            except Exception as e_join:
+                logger.warning(f"[MovieAPI] ensure_userbot_in_chat({group_id}) note: {e_join}")
+
             # Quét các tin nhắn trong topic bằng get_discussion_replies hoặc get_chat_history
             async def process_msg(msg):
                 nonlocal count
@@ -253,7 +260,7 @@ class MovieApiServer:
 
                 # Bóc tách tags
                 tags = []
-                for match in re.finditer(r'#([A-Za-z0-9_\p{L}]+)', caption or title, re.UNICODE):
+                for match in re.finditer(r'#(\w+)', caption or title, re.UNICODE):
                     t = match.group(0)
                     if t not in tags:
                         tags.append(t)
