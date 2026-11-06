@@ -72,7 +72,7 @@ async def send_startup_notification():
                 pass
 
         try:
-            _, _, free_b = shutil.disk_usage(config.BASE_DIR)
+            _, _, free_b = shutil.disk_usage(config.DOWNLOAD_DIR)
             vps_details.append(f"Ổ trống: {format_bytes(free_b)}")
         except Exception:
             pass

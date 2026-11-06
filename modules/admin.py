@@ -420,7 +420,7 @@ def generate_status_text(chat_id: int) -> str:
     total_count = stats["total_count"]
     total_size_str = format_bytes(stats["total_bytes"])
 
-    total, used, free = shutil.disk_usage(config.BASE_DIR)
+    total, used, free = shutil.disk_usage(config.DOWNLOAD_DIR)
     free_gb = free / (1024 ** 3)
     total_gb = total / (1024 ** 3)
 

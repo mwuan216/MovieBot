@@ -889,7 +889,7 @@ async def queue_worker_loop():
             queued_jobs.sort(key=lambda x: getattr(x, "created_at", 0))
 
             if len(active_running) < max_concurrent and queued_jobs:
-                total, used, free = shutil.disk_usage(config.BASE_DIR)
+                total, used, free = shutil.disk_usage(config.DOWNLOAD_DIR)
                 free_gb = free / (1024 ** 3)
 
                 # Phanh an toàn đĩa: Nếu đang có 1 job chạy và đĩa trống dưới 4 GB, đợi job 1 upload và dọn đĩa
