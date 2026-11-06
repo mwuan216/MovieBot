@@ -35,8 +35,8 @@ bot = Client(
     api_hash=config.API_HASH,
     bot_token=config.BOT_TOKEN,
     parse_mode=ParseMode.HTML,
-    workers=16,
-    max_concurrent_transmissions=4,
+    workers=8,
+    max_concurrent_transmissions=2,
     sleep_threshold=60
 )
 
@@ -46,8 +46,8 @@ user = Client(
     api_id=config.API_ID,
     api_hash=config.API_HASH,
     parse_mode=ParseMode.HTML,
-    workers=10,
-    max_concurrent_transmissions=4,
+    workers=8,
+    max_concurrent_transmissions=2,
     sleep_threshold=120
 )
 
@@ -164,12 +164,16 @@ async def ensure_userbot_in_chat(chat_id_or_username: int | str) -> bool:
     except Exception as unban_err:
         logger.debug(f"[Core] Unban note: {unban_err}")
 
-    # Cách 2: Dùng primary invite link của chat từ Bot
+    # Cách 2: Dùng primary invite link hoặc tạo invite link mới từ Bot
     try:
         chat = await bot.get_chat(chat_id_or_username)
         link = getattr(chat, "invite_link", None)
         if not link:
-            link = await bot.export_chat_invite_link(chat_id_or_username)
+            try:
+                link = await bot.export_chat_invite_link(chat_id_or_username)
+            except Exception:
+                link_obj = await bot.create_chat_invite_link(chat_id_or_username)
+                link = getattr(link_obj, "invite_link", None)
         if link:
             logger.warning(f"[Core] Trying join via link: {link}")
             await user.join_chat(link)

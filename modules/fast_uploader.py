@@ -24,9 +24,10 @@ from pyrogram.errors import FloodWait
 
 logger = logging.getLogger("MovieBot.FastUploader")
 
-# Cấu hình tối ưu: 3 Media Sessions x 4 Workers = 12 in-flight chunks (512KB/chunk)
-# Đủ lấp đầy băng thông 80-150 Mbps mà không gây nghẽn hay lỗi thiếu part trên Telegram DC
-NUM_MEDIA_SESSIONS = 3
+# Cấu hình an toàn chống lỗi "429 (transport flood)" của Telegram MTProto:
+# Sử dụng 1 Media Session chuyên biệt x 4 Workers pipelined (4 in-flight chunks 512KB)
+# Tránh mở nhiều TCP Media Session trùng auth_key gây khóa socket 429 trên DC5.
+NUM_MEDIA_SESSIONS = 1
 WORKERS_PER_SESSION = 4
 CHUNK_SIZE = 512 * 1024  # 512 KB (kích thước chuẩn tối đa của MTProto)
 
