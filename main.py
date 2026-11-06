@@ -19,6 +19,12 @@ import shutil
 import asyncio
 from datetime import datetime
 
+# Python 3.12+ / 3.14+ event loop compatibility for Pyrogram
+try:
+    asyncio.get_event_loop()
+except RuntimeError:
+    asyncio.set_event_loop(asyncio.new_event_loop())
+
 try:
     import psutil
 except ImportError:
