@@ -23,6 +23,10 @@ logger = logging.getLogger("MovieBot")
 # Khởi tạo database
 db.init_db()
 
+# Kích hoạt bộ tăng tốc Fast Upload đa luồng Media DC (3 Sessions x 4 Workers = 12 luồng song song)
+from modules.fast_uploader import apply_fast_upload_patch
+apply_fast_upload_patch()
+
 # Dual-Engine Clients:
 # 1. bot: Telegram Bot tạo từ BotFather
 bot = Client(
@@ -32,7 +36,8 @@ bot = Client(
     bot_token=config.BOT_TOKEN,
     parse_mode=ParseMode.HTML,
     workers=16,
-    sleep_threshold=10
+    max_concurrent_transmissions=4,
+    sleep_threshold=60
 )
 
 # 2. user: Userbot MTProto
@@ -42,6 +47,7 @@ user = Client(
     api_hash=config.API_HASH,
     parse_mode=ParseMode.HTML,
     workers=10,
+    max_concurrent_transmissions=4,
     sleep_threshold=120
 )
 
