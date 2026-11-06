@@ -42,7 +42,8 @@ setup_logging()
 # 2. Initialize Core (Pyrogram clients, locks, collections)
 from modules.core import bot, user
 from modules.helpers import build_reply_keyboard, register_bot_commands
-from modules.jobs import queue_worker_loop
+import db
+from modules.jobs import queue_worker_loop, resume_persistent_jobs
 from modules.antigravity import sync_gemini_creds, ensure_keyring_credential
 from modules.api_server import start_api_server
 
@@ -56,7 +57,7 @@ import modules.antigravity
 import modules.crawler_handlers
 
 
-async def send_startup_notification():
+async def send_startup_notification(resumed_stats: dict = None):
     """Gửi thông báo ngắn gọn mỗi lần bot khởi động thành công vào kênh điều khiển"""
     try:
         now_str = datetime.now().strftime("%d/%m/%Y %H:%M:%S")
@@ -72,17 +73,27 @@ async def send_startup_notification():
                 pass
 
         try:
-            _, _, free_b = shutil.disk_usage(config.BASE_DIR)
+            _, _, free_b = shutil.disk_usage(config.DOWNLOAD_DIR)
             vps_details.append(f"Ổ trống: {format_bytes(free_b)}")
         except Exception:
             pass
 
         extra_info = f"\n📊 <code>{' | '.join(vps_details)}</code>" if vps_details else ""
+        resumed_text = ""
+        if resumed_stats and resumed_stats.get("total", 0) > 0:
+            r_tot = resumed_stats["total"]
+            r_up = resumed_stats.get("ready_upload", 0)
+            r_q = resumed_stats.get("queued", 0)
+            resumed_text = (
+                f"\n♻️ <b>Khôi phục tự động:</b> <code>{r_tot} tác vụ</code> "
+                f"(<code>{r_up}</code> chờ upload ngay, <code>{r_q}</code> trong hàng đợi)"
+            )
 
         text = (
             f"🚀 <b>[MovieBot] Bot đã khởi động thành công!</b> 🟢\n"
             f"⏱ <b>Thời gian:</b> <code>{now_str}</code>"
-            f"{extra_info}\n\n"
+            f"{extra_info}"
+            f"{resumed_text}\n\n"
             f"✨ <i>Hệ thống sẵn sàng nhận link hoặc lệnh điều khiển.</i>"
         )
 
@@ -103,9 +114,20 @@ async def main():
     sync_gemini_creds()
     ensure_keyring_credential()
     print("Dual-Engine Movie Vault is starting with Parallel Download Dispatcher...")
+    protected_prefixes = []
+    try:
+        protected_prefixes = [
+            r.get("file_prefix") for r in db.get_all_persistent_jobs()
+            if r.get("file_prefix")
+        ]
+    except Exception:
+        pass
+
     for d in [config.DOWNLOAD_DIR, config.FFMPEG_TEMP_DIR]:
         if os.path.exists(d):
             for item in os.listdir(d):
+                if d == config.DOWNLOAD_DIR and protected_prefixes and any(item.startswith(pfx) for pfx in protected_prefixes):
+                    continue
                 p = os.path.join(d, item)
                 try:
                     if os.path.isfile(p):
@@ -118,10 +140,18 @@ async def main():
     await bot.start()
     await user.start()
     await register_bot_commands(bot)
+    try:
+        from modules.core import ensure_userbot_in_destinations
+        await ensure_userbot_in_destinations()
+    except Exception as e_init_peer:
+        print(f"[Init] Lỗi khởi tạo Userbot peer: {e_init_peer}", flush=True)
+    resumed_stats = await resume_persistent_jobs()
+    if resumed_stats.get("total", 0) > 0:
+        print(f"[Auto-Resume] Restored {resumed_stats['total']} unfinished jobs ({resumed_stats['ready_upload']} ready for upload, {resumed_stats['queued']} queued).", flush=True)
     asyncio.create_task(queue_worker_loop())
     asyncio.create_task(start_api_server())
     print("Dual-Engine Movie Vault is fully running (Max 2 Parallel Downloads + Sequential Upload + Movie Streaming API)!")
-    await send_startup_notification()
+    await send_startup_notification(resumed_stats)
     await idle()
     await bot.stop()
     await user.stop()

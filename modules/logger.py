@@ -78,10 +78,20 @@ def dump_logs_to_file():
 
 
 def setup_logging():
-    """Thiết lập capture stdout/stderr qua RingBufferLogger"""
+    """Thiết lập capture stdout/stderr qua RingBufferLogger và bảo toàn lịch sử log cũ"""
     if sys.platform.startswith("win"):
-        sys.stdout.reconfigure(encoding="utf-8")
-        sys.stderr.reconfigure(encoding="utf-8")
+        try:
+            sys.stdout.reconfigure(encoding="utf-8")
+            sys.stderr.reconfigure(encoding="utf-8")
+        except Exception:
+            pass
+    if os.path.exists(LOG_FILE):
+        try:
+            with open(LOG_FILE, "r", encoding="utf-8", errors="ignore") as f:
+                for line in f.read().splitlines()[-500:]:
+                    if line.strip():
+                        LOG_BUFFER.append(line.strip())
+        except Exception:
+            pass
     sys.stdout = RingBufferLogger(sys.stdout)
     sys.stderr = RingBufferLogger(sys.stderr)
-

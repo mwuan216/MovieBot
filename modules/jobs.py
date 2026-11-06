@@ -52,7 +52,8 @@ class DownloadJob:
                  thumb_url: str = None, is_audio_only: bool = False,
                  trim_start: str = None, trim_end: str = None,
                  part_index: int = 1, total_parts: int = 1,
-                 crawler_meta: dict = None):
+                 crawler_meta: dict = None, file_prefix: str = None,
+                 file_paths: list = None, created_at: float = None):
         self.job_id = job_id
         self.chat_id = chat_id
         self.status_msg = status_msg
@@ -67,16 +68,16 @@ class DownloadJob:
         self.part_index = part_index
         self.total_parts = total_parts
         self.crawler_meta = crawler_meta or {}
-        self.created_at = time.time()
+        self.created_at = created_at or time.time()
         self.download_started_at = None
         self.download_ended_at = None
         self.upload_started_at = None
         self.completed_at = None
         self.cancel_flag = False
         self.state = "QUEUED"  # QUEUED, DOWNLOADING, WAITING_UPLOAD, UPLOADING, COMPLETED, CANCELLED, ERROR
-        self.file_paths = []
+        self.file_paths = file_paths or []
         self.thumb_path = ""
-        self.file_prefix = f"{'aud' if is_audio_only else 'vid'}_job_{job_id}_{int(time.time())}"
+        self.file_prefix = file_prefix or f"{'aud' if is_audio_only else 'vid'}_job_{job_id}_{int(time.time())}"
         self.async_task: asyncio.Task = None
 
     def is_cancelled(self) -> bool:
@@ -85,6 +86,10 @@ class DownloadJob:
     def cancel(self):
         self.cancel_flag = True
         self.state = "CANCELLED"
+        try:
+            db.remove_persistent_job(self.job_id)
+        except Exception:
+            pass
         if self.async_task and not self.async_task.done():
             self.async_task.cancel()
 
@@ -118,7 +123,7 @@ class UploadTracker:
             raise asyncio.CancelledError()
 
         now = time.time()
-        if now - self.last_update < 4.0 and current != total:
+        if now - self.last_update < 5.5 and current != total:
             return
 
         dt = now - self.last_update if self.last_update > 0 else (now - self.start_time)
@@ -312,7 +317,7 @@ async def enqueue_download_job(client: Client, message: Message, task: dict, sel
         trim_info = f"\n✂️ Cắt phân đoạn{part_badge}: <code>{trim_start} -> {trim_end}</code>{dur_info}"
 
     max_concurrent = get_max_concurrent_downloads()
-    active_count = len([j for j in ACTIVE_JOBS.values() if not j.is_cancelled() and j.state != "COMPLETED"])
+    active_count = len([j for j in ACTIVE_JOBS.values() if not j.is_cancelled() and j.state == "DOWNLOADING"])
     queued_count = sum(1 for j in ALL_JOBS.values() if j.state == "QUEUED" and not j.is_cancelled())
 
     cancel_markup = get_job_cancel_markup(job_id)
@@ -385,6 +390,31 @@ async def enqueue_download_job(client: Client, message: Message, task: dict, sel
             asyncio.create_task(auto_delete_message(message.reply_to_message, delay_seconds=2))
 
     job.status_msg = status_msg
+    try:
+        db.save_persistent_job(
+            job_id=job.job_id,
+            chat_id=job.chat_id,
+            status_msg_id=status_msg.id if status_msg else None,
+            state=job.state,
+            file_prefix=job.file_prefix,
+            file_paths=job.file_paths,
+            payload={
+                "stream_info": job.stream_info,
+                "quality": job.quality,
+                "page_title": job.page_title,
+                "page_url": job.page_url,
+                "thumb_url": job.thumb_url,
+                "is_audio_only": job.is_audio_only,
+                "trim_start": job.trim_start,
+                "trim_end": job.trim_end,
+                "part_index": job.part_index,
+                "total_parts": job.total_parts,
+                "crawler_meta": job.crawler_meta,
+            },
+            created_at=job.created_at,
+        )
+    except Exception as e:
+        logger.debug(f"Không thể lưu persistent job #{job.job_id}: {e}")
     QUEUE_NOTIFY_EVENT.set()
 
 
@@ -407,7 +437,7 @@ async def run_pipeline_job(job: DownloadJob):
     def sync_progress_callback(text_to_show):
         nonlocal last_progress_edit, is_editing_progress
         now = time.time()
-        if is_editing_progress or (now - last_progress_edit < 4.0):
+        if is_editing_progress or (now - last_progress_edit < 5.5):
             return
         last_progress_edit = now
 
@@ -449,26 +479,39 @@ async def run_pipeline_job(job: DownloadJob):
             if matched_url:
                 target_stream_url = matched_url
 
-        file_paths, downloaded_title = await current_loop.run_in_executor(
-            None,
-            download_stream,
-            target_stream_url,
-            referer,
-            job.stream_info.get("origin", ""),
-            job.stream_info.get("cookie", ""),
-            job.file_prefix,
-            config.DOWNLOAD_DIR,
-            sync_progress_callback,
-            is_cancelled,
-            job.quality,
-            cancel_cmd_str,
-            job.is_audio_only,
-            job.trim_start,
-            job.trim_end
-        )
+        valid_existing = [
+            fp for fp in (job.file_paths or [])
+            if fp and os.path.exists(fp) and os.path.getsize(fp) > 0
+        ]
+        if valid_existing:
+            file_paths = valid_existing
+            downloaded_title = job.page_title
+            job.download_ended_at = job.download_ended_at or time.time()
+        else:
+            file_paths, downloaded_title = await current_loop.run_in_executor(
+                None,
+                download_stream,
+                target_stream_url,
+                referer,
+                job.stream_info.get("origin", ""),
+                job.stream_info.get("cookie", ""),
+                job.file_prefix,
+                config.DOWNLOAD_DIR,
+                sync_progress_callback,
+                is_cancelled,
+                job.quality,
+                cancel_cmd_str,
+                job.is_audio_only,
+                job.trim_start,
+                job.trim_end
+            )
+            job.download_ended_at = time.time()
+            job.file_paths = file_paths
 
-        job.download_ended_at = time.time()
-        job.file_paths = file_paths
+        try:
+            db.update_persistent_job_state(job.job_id, "WAITING_UPLOAD", file_paths=file_paths)
+        except Exception:
+            pass
 
         if is_cancelled():
             raise DownloadCancelledException()
@@ -539,6 +582,9 @@ async def run_pipeline_job(job: DownloadJob):
             except Exception:
                 pass
 
+        # Danh thuc dispatcher de tiep tuc tai job ke tiep vao SSD buffer
+        QUEUE_NOTIFY_EVENT.set()
+
         # ---------------- GIAI ĐOẠN 2: UPLOAD TUẦN TỰ ----------------
         async with UPLOAD_LOCK:
             if is_cancelled():
@@ -546,6 +592,10 @@ async def run_pipeline_job(job: DownloadJob):
 
             job.state = "UPLOADING"
             job.upload_started_at = time.time()
+            try:
+                db.update_persistent_job_state(job.job_id, "UPLOADING", file_paths=file_paths)
+            except Exception:
+                pass
 
             source_url = job.page_url or job.stream_info.get("referer") or job.stream_info.get("url")
             clean_title, hashtags = clean_and_tag_title(final_title, source_url, job.quality)
@@ -808,6 +858,9 @@ async def run_pipeline_job(job: DownloadJob):
                     pass
 
     except (asyncio.CancelledError, DownloadCancelledException):
+        if not job.is_cancelled():
+            # Process bị dừng (Ctrl+C / Restart), KHÔNG xóa file và KHÔNG xóa DB để tự động resume khi bật lại!
+            return
         job.state = "CANCELLED"
         elapsed = time.time() - job.created_at
         if job.status_msg:
@@ -847,29 +900,36 @@ async def run_pipeline_job(job: DownloadJob):
                 pass
 
     finally:
-        for f in job.file_paths:
-            if os.path.exists(f):
+        is_finished_or_aborted = job.is_cancelled() or (job.state in ("COMPLETED", "CANCELLED", "ERROR"))
+        if is_finished_or_aborted:
+            try:
+                db.remove_persistent_job(job.job_id)
+            except Exception:
+                pass
+
+            for f in job.file_paths:
+                if os.path.exists(f):
+                    try:
+                        os.remove(f)
+                    except Exception:
+                        pass
+
+            if os.path.exists(job.thumb_path):
                 try:
-                    os.remove(f)
+                    os.remove(job.thumb_path)
                 except Exception:
                     pass
 
-        if os.path.exists(job.thumb_path):
-            try:
-                os.remove(job.thumb_path)
-            except Exception:
-                pass
+            pattern = os.path.join(config.DOWNLOAD_DIR, f"{job.file_prefix}*")
+            for temp_f in glob.glob(pattern):
+                try:
+                    os.remove(temp_f)
+                except Exception:
+                    pass
 
-        pattern = os.path.join(config.DOWNLOAD_DIR, f"{job.file_prefix}*")
-        for temp_f in glob.glob(pattern):
-            try:
-                os.remove(temp_f)
-            except Exception:
-                pass
-
-        ACTIVE_JOBS.pop(job.job_id, None)
-        ALL_JOBS.pop(job.job_id, None)
-        QUEUE_NOTIFY_EVENT.set()
+            ACTIVE_JOBS.pop(job.job_id, None)
+            ALL_JOBS.pop(job.job_id, None)
+            QUEUE_NOTIFY_EVENT.set()
 
 
 async def queue_worker_loop():
@@ -877,9 +937,13 @@ async def queue_worker_loop():
     while True:
         try:
             max_concurrent = get_max_concurrent_downloads()
-            active_running = [
+            active_downloading = [
                 j for j in ACTIVE_JOBS.values()
-                if j.state in ("DOWNLOADING", "WAITING_UPLOAD", "UPLOADING") and not j.is_cancelled()
+                if j.state == "DOWNLOADING" and not j.is_cancelled()
+            ]
+            pending_uploads = [
+                j for j in ACTIVE_JOBS.values()
+                if j.state in ("WAITING_UPLOAD", "UPLOADING") and not j.is_cancelled()
             ]
 
             queued_jobs = [
@@ -888,15 +952,17 @@ async def queue_worker_loop():
             ]
             queued_jobs.sort(key=lambda x: getattr(x, "created_at", 0))
 
-            if len(active_running) < max_concurrent and queued_jobs:
-                total, used, free = shutil.disk_usage(config.BASE_DIR)
-                free_gb = free / (1024 ** 3)
+            # Cho phep dem truoc toi da 5 job tren SSD cho upload
+            MAX_PENDING_BUFFER = 5
+            total, used, free = shutil.disk_usage(config.DOWNLOAD_DIR)
+            free_gb = free / (1024 ** 3)
 
-                # Phanh an toàn đĩa: Nếu đang có 1 job chạy và đĩa trống dưới 4 GB, đợi job 1 upload và dọn đĩa
-                if len(active_running) >= 1 and free_gb < MIN_FREE_DISK_GB:
-                    await asyncio.sleep(2)
-                    continue
+            # Phanh an toan: Neu dia trong < 4GB hoac buffer da day (5 job), doi upload xong de don dia
+            if (len(pending_uploads) >= MAX_PENDING_BUFFER or free_gb < MIN_FREE_DISK_GB) and len(active_downloading) >= 1:
+                await asyncio.sleep(2)
+                continue
 
+            if len(active_downloading) < max_concurrent and len(pending_uploads) < MAX_PENDING_BUFFER and free_gb >= MIN_FREE_DISK_GB and queued_jobs:
                 job = queued_jobs[0]
                 if job.is_cancelled():
                     job.state = "CANCELLED"
@@ -907,7 +973,7 @@ async def queue_worker_loop():
                 job.state = "DOWNLOADING"
                 job.download_started_at = time.time()
                 cancel_markup = get_job_cancel_markup(job.job_id)
-                slot_num = len(active_running) + 1
+                slot_num = len(active_downloading) + 1
                 mode_tag = f"song song (Slot {slot_num}/{max_concurrent})" if max_concurrent > 1 else "tuần tự (1 job/lần)"
 
                 start_text = (
@@ -954,6 +1020,14 @@ async def queue_worker_loop():
                     except Exception:
                         pass
 
+                try:
+                    db.update_persistent_job_state(
+                        job.job_id,
+                        "DOWNLOADING",
+                        status_msg_id=job.status_msg.id if job.status_msg else None
+                    )
+                except Exception:
+                    pass
                 job_task = asyncio.create_task(run_pipeline_job(job))
                 job.async_task = job_task
             else:
@@ -967,3 +1041,103 @@ async def queue_worker_loop():
             print(f"Queue dispatcher error: {e}", flush=True)
             await asyncio.sleep(1)
 
+
+async def resume_persistent_jobs() -> dict:
+    """Tự động khôi phục các tác vụ tải/upload đang dở dang từ phiên trước khi khởi động lại bot"""
+    global JOB_COUNTER
+    saved_rows = db.get_all_persistent_jobs()
+    if not saved_rows:
+        return {"total": 0, "ready_upload": 0, "queued": 0}
+
+    ready_upload_count = 0
+    queued_count = 0
+
+    for row in saved_rows:
+        jid = int(row["job_id"])
+        if jid > JOB_COUNTER:
+            JOB_COUNTER = jid
+
+        pl = row.get("payload") or {}
+        stream_info = pl.get("stream_info") or {}
+        if not stream_info.get("url"):
+            db.remove_persistent_job(jid)
+            continue
+
+        # Kiểm tra xem tập phim này thực tế đã hoàn tất trong downloaded_items chưa
+        c_meta = pl.get("crawler_meta") or {}
+        if c_meta and db.is_item_downloaded(
+            item_id=c_meta.get("item_id", ""),
+            stream_url=stream_info.get("url", ""),
+            slug=c_meta.get("slug", ""),
+            ep_name=c_meta.get("ep_name", ""),
+            title=pl.get("page_title", "")
+        ):
+            db.remove_persistent_job(jid)
+            continue
+
+        chat_id = int(row["chat_id"])
+        msg_id = row.get("status_msg_id")
+        status_msg = None
+        if msg_id:
+            try:
+                fetched = await bot.get_messages(chat_id, int(msg_id))
+                if fetched and not getattr(fetched, "empty", False):
+                    status_msg = fetched
+            except Exception:
+                status_msg = None
+
+        file_prefix = row.get("file_prefix")
+        saved_fps = row.get("file_paths") or []
+        valid_fps = [fp for fp in saved_fps if fp and os.path.exists(fp) and os.path.getsize(fp) > 0]
+
+        # Nếu chưa lưu file_paths trong DB nhưng trên đĩa đã có file .mp4 hoàn chỉnh (không có .part đi kèm)
+        if not valid_fps and file_prefix:
+            part_matches = glob.glob(os.path.join(config.DOWNLOAD_DIR, f"{file_prefix}*.part*"))
+            if not part_matches:
+                mp4_matches = [
+                    p for p in glob.glob(os.path.join(config.DOWNLOAD_DIR, f"{file_prefix}*.mp4"))
+                    if not p.endswith("_stream.mp4") and os.path.getsize(p) > 1024 * 1024
+                ]
+                if mp4_matches:
+                    valid_fps = sorted(mp4_matches)
+
+        job = DownloadJob(
+            job_id=jid,
+            chat_id=chat_id,
+            status_msg=status_msg,
+            stream_info=stream_info,
+            quality=pl.get("quality"),
+            page_title=pl.get("page_title"),
+            page_url=pl.get("page_url"),
+            thumb_url=pl.get("thumb_url"),
+            is_audio_only=bool(pl.get("is_audio_only", False)),
+            trim_start=pl.get("trim_start"),
+            trim_end=pl.get("trim_end"),
+            part_index=int(pl.get("part_index", 1)),
+            total_parts=int(pl.get("total_parts", 1)),
+            crawler_meta=c_meta,
+            file_prefix=file_prefix,
+            file_paths=valid_fps,
+            created_at=float(row.get("created_at") or time.time()),
+        )
+
+        ALL_JOBS[jid] = job
+        if valid_fps:
+            # File đã tải xong từ trước -> Chuyển thẳng sang WAITING_UPLOAD và chạy phần Upload ngay!
+            job.state = "WAITING_UPLOAD"
+            job.download_started_at = job.created_at
+            job.download_ended_at = time.time()
+            ACTIVE_JOBS[jid] = job
+            job.async_task = asyncio.create_task(run_pipeline_job(job))
+            ready_upload_count += 1
+        else:
+            # Đưa vào hàng đợi để tải tiếp (yt-dlp sẽ tự resume file .part nếu có)
+            job.state = "QUEUED"
+            queued_count += 1
+
+    QUEUE_NOTIFY_EVENT.set()
+    return {
+        "total": ready_upload_count + queued_count,
+        "ready_upload": ready_upload_count,
+        "queued": queued_count,
+    }

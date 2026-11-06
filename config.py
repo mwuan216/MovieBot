@@ -27,8 +27,10 @@ ADMIN_USER_IDS = [int(x.strip()) for x in _raw_admins.split(",") if x.strip().is
 BOT_SESSION_NAME = os.getenv("BOT_SESSION_NAME", "my_bot_ui")
 USERBOT_SESSION_NAME = os.getenv("USERBOT_SESSION_NAME", "my_movie_vault")
 
-DOWNLOAD_DIR = os.path.join(BASE_DIR, "downloads")
-FFMPEG_TEMP_DIR = os.path.join(BASE_DIR, "ffmpeg_temp")
+DOWNLOAD_DIR = os.getenv("DOWNLOAD_DIR", os.path.join(BASE_DIR, "downloads"))
+FFMPEG_TEMP_DIR = os.getenv("FFMPEG_TEMP_DIR", os.path.join(BASE_DIR, "ffmpeg_temp"))
+os.makedirs(DOWNLOAD_DIR, exist_ok=True)
+os.makedirs(FFMPEG_TEMP_DIR, exist_ok=True)
 
 # Cross-platform ffmpeg/ffprobe: Check local project dir first, then system PATH
 def _find_binary(name: str) -> str:
