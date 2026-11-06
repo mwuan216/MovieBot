@@ -5,20 +5,27 @@ tgcrypto universal loader & drop-in replacement:
 """
 import sys
 import os
+import importlib.util
 
 _native_loaded = False
+
 try:
-    cur_dir = sys.path[0] if sys.path else ""
-    sys.path = [p for p in sys.path if os.path.abspath(p) != os.path.abspath(cur_dir)]
-    try:
-        import tgcrypto as _native_tgcrypto
-        for attr in dir(_native_tgcrypto):
-            if not attr.startswith("__"):
-                globals()[attr] = getattr(_native_tgcrypto, attr)
-        __version__ = getattr(_native_tgcrypto, "__version__", "1.2.5")
-        _native_loaded = True
-    finally:
-        sys.path.insert(0, cur_dir)
+    for p in sys.path:
+        if ("site-packages" in p or "dist-packages" in p) and os.path.exists(p):
+            for f in os.listdir(p):
+                if f.startswith("tgcrypto") and (f.endswith(".pyd") or f.endswith(".so")):
+                    pyd_path = os.path.join(p, f)
+                    spec = importlib.util.spec_from_file_location("tgcrypto", pyd_path)
+                    mod = importlib.util.module_from_spec(spec)
+                    spec.loader.exec_module(mod)
+                    for attr in ["ige256_encrypt", "ige256_decrypt", "ctr256_encrypt", "ctr256_decrypt", "cbc256_encrypt", "cbc256_decrypt"]:
+                        if hasattr(mod, attr):
+                            globals()[attr] = getattr(mod, attr)
+                    __version__ = getattr(mod, "__version__", "1.2.5")
+                    _native_loaded = True
+                    break
+            if _native_loaded:
+                break
 except Exception:
     _native_loaded = False
 
