@@ -64,6 +64,18 @@ def init_db():
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_dl_stream_hash ON downloaded_items(stream_hash);")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_dl_slug ON downloaded_items(slug);")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_dl_title ON downloaded_items(title);")
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS persistent_jobs (
+                job_id INTEGER PRIMARY KEY,
+                chat_id INTEGER NOT NULL,
+                status_msg_id INTEGER,
+                state TEXT NOT NULL,
+                file_prefix TEXT NOT NULL,
+                file_paths_json TEXT,
+                payload_json TEXT NOT NULL,
+                created_at REAL
+            )
+        """)
     init_movie_vault_cache()
 
 
@@ -601,6 +613,91 @@ def get_downloaded_items_count() -> int:
         return cursor.fetchone()[0]
 
 
+# ==========================================================
+# PERSISTENT JOB QUEUE (AUTO-RESUME KHI RESTART BOT)
+# ==========================================================
+
+def save_persistent_job(job_id: int, chat_id: int, status_msg_id: int, state: str,
+                        file_prefix: str, file_paths: list, payload: dict, created_at: float):
+    import json
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            INSERT OR REPLACE INTO persistent_jobs (
+                job_id, chat_id, status_msg_id, state, file_prefix, file_paths_json, payload_json, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            job_id,
+            chat_id,
+            status_msg_id,
+            state,
+            file_prefix,
+            json.dumps(file_paths or [], ensure_ascii=False),
+            json.dumps(payload or {}, ensure_ascii=False),
+            created_at
+        ))
 
 
+def update_persistent_job_state(job_id: int, state: str, file_paths: list = None, status_msg_id: int = None):
+    import json
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        if file_paths is not None and status_msg_id is not None:
+            cursor.execute(
+                "UPDATE persistent_jobs SET state = ?, file_paths_json = ?, status_msg_id = ? WHERE job_id = ?",
+                (state, json.dumps(file_paths, ensure_ascii=False), status_msg_id, job_id)
+            )
+        elif file_paths is not None:
+            cursor.execute(
+                "UPDATE persistent_jobs SET state = ?, file_paths_json = ? WHERE job_id = ?",
+                (state, json.dumps(file_paths, ensure_ascii=False), job_id)
+            )
+        elif status_msg_id is not None:
+            cursor.execute(
+                "UPDATE persistent_jobs SET state = ?, status_msg_id = ? WHERE job_id = ?",
+                (state, status_msg_id, job_id)
+            )
+        else:
+            cursor.execute(
+                "UPDATE persistent_jobs SET state = ? WHERE job_id = ?",
+                (state, job_id)
+            )
 
+
+def remove_persistent_job(job_id: int):
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("DELETE FROM persistent_jobs WHERE job_id = ?", (job_id,))
+
+
+def get_all_persistent_jobs() -> list:
+    import json
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT job_id, chat_id, status_msg_id, state, file_prefix, file_paths_json, payload_json, created_at
+            FROM persistent_jobs
+            ORDER BY created_at ASC, job_id ASC
+        """)
+        rows = cursor.fetchall()
+        result = []
+        for r in rows:
+            try:
+                fps = json.loads(r[5]) if r[5] else []
+            except Exception:
+                fps = []
+            try:
+                pl = json.loads(r[6]) if r[6] else {}
+            except Exception:
+                pl = {}
+            result.append({
+                "job_id": r[0],
+                "chat_id": r[1],
+                "status_msg_id": r[2],
+                "state": r[3],
+                "file_prefix": r[4],
+                "file_paths": fps,
+                "payload": pl,
+                "created_at": r[7] or 0.0
+            })
+        return result
