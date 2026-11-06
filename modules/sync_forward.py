@@ -44,6 +44,25 @@ SYNC_TASK_STATE = {
 }
 
 
+def get_message_topic_id(message: Message):
+    """Xác định chính xác Forum Topic ID nơi tin nhắn được gửi (nếu có)"""
+    thread_id = getattr(message, "message_thread_id", None)
+    if thread_id is not None:
+        try:
+            return int(thread_id)
+        except (ValueError, TypeError):
+            pass
+
+    if getattr(message, "is_topic_message", False):
+        top_id = getattr(message, "reply_to_top_message_id", None) or getattr(message, "reply_to_message_id", None)
+        if top_id is not None:
+            try:
+                return int(top_id)
+            except (ValueError, TypeError):
+                pass
+    return None
+
+
 def extract_sync_params(message: Message):
     """
     Phân tích tham số cho lệnh /sync /reup /sync_channel kèm Bộ lọc (Filter) & Chế độ (copy / reup):
@@ -88,6 +107,13 @@ def extract_sync_params(message: Message):
             source_target = reply_msg.forward_from_chat.id
         elif reply_msg.forward_from:
             source_target = reply_msg.forward_from.id
+        elif reply_msg.text or reply_msg.caption:
+            m_link = re.search(r't(?:elegram)?\.me/(?:c/(\d+)|([A-Za-z0-9_]+))', reply_msg.text or reply_msg.caption or "")
+            if m_link:
+                if m_link.group(1):
+                    source_target = int(f"-100{m_link.group(1)}")
+                elif m_link.group(2):
+                    source_target = f"@{m_link.group(2)}"
 
     for token_str in tokens[1:]:
         token_clean = token_str.strip()
@@ -183,11 +209,9 @@ def extract_sync_params(message: Message):
     if not caption_mode:
         caption_mode = db.get_setting("sync_caption_mode", "tags")
 
+    # Nếu không có nguồn chỉ định và không reply tin nhắn nguồn -> hiện hướng dẫn
     if not source_target:
-        if message.chat.type in [ChatType.GROUP, ChatType.SUPERGROUP, ChatType.CHANNEL]:
-            source_target = message.chat.id
-        else:
-            return None, None, None, False, True, sync_mode, target_scope, caption_mode
+        return None, None, None, False, True, sync_mode, target_scope, caption_mode
 
     return source_target, limit, sync_filter, False, False, sync_mode, target_scope, caption_mode
 
@@ -263,16 +287,19 @@ async def execute_sync_video_process(responder_client: Client, message: Message,
         await message.reply_text("⚠️ Đang có một tiến trình đồng bộ đang chạy dở! Gõ <code>/sync cancel</code> để dừng.")
         return
 
-    topics = db.get_topic_destinations()
-    group_id_str = topics.get("movie_group_id") or topics.get("group_id") or "-1004495574377"
-    topic_movie_str = topics.get("topic_movie") or "317"
+    # Đích đến (Destination): Dùng ở đâu thì lấy đó làm dest (group, supergroup, topic, private)
+    target_group_id = message.chat.id
+    target_topic_id = get_message_topic_id(message)
 
-    try:
-        target_group_id = int(group_id_str)
-        target_topic_id = int(topic_movie_str)
-    except ValueError:
-        target_group_id = -1004495574377
-        target_topic_id = 317
+    # Nếu nguồn trùng với đích
+    if str(source_target) == str(target_group_id) and target_scope != "comments":
+        await message.reply_text(
+            "⚠️ <b>Kênh/nhóm nguồn trùng với nơi nhận video!</b>\n\n"
+            "👉 Hãy chỉ định rõ Kênh/Nhóm nguồn cần lấy video, ví dụ:\n"
+            "• <code>/sync @kenh_nguon 20</code>\n"
+            "• Hoặc Reply vào 1 tin nhắn đã forward từ kênh nguồn rồi gõ <code>/sync 20</code>"
+        )
+        return
 
     check_msg = await message.reply_text("⏳ Đang kết nối và kiểm tra kênh nguồn...")
     try:
@@ -336,15 +363,21 @@ async def execute_sync_video_process(responder_client: Client, message: Message,
     mode_label = "⚡ <b>Copy Siêu Tốc</b> (Chính chủ, không nhãn Forward)" if sync_mode == "copy" else "💾 <b>Re-Upload Độc Quyền</b> (Tải về VPS ➔ Upload mới 100%)"
     cap_label = "📝 Giữ nguyên bài viết" if caption_mode == "full" else "🏷 Chỉ giữ lại Hashtag"
 
+    dest_chat_title = message.chat.title or message.chat.first_name or str(target_group_id)
+    dest_name_escaped = html.escape(dest_chat_title)
+    if target_topic_id is not None:
+        dest_display = f"<b>{dest_name_escaped}</b> (Topic <code>#{target_topic_id}</code>)"
+    else:
+        dest_display = f"<b>{dest_name_escaped}</b> (<code>{target_group_id}</code>)"
+
     status_msg = await check_msg.edit_text(
-        f"🔄 <b>BẮT ĐẦU ĐỒNG BỘ VIDEO ➔ TOPIC MOVIE</b>\n"
+        f"🔄 <b>BẮT ĐẦU ĐỒNG BỘ VIDEO</b>\n"
         f"──────────────────────\n"
         f"📍 <b>Nguồn:</b> <b>{html.escape(source_title)}</b> {source_username} (<code>{actual_source_id}</code>)\n"
+        f"🎯 <b>Đích đến:</b> {dest_display}\n"
         f"⚙️ <b>Cơ chế:</b> {mode_label}\n"
         f"📝 <b>Caption:</b> {cap_label}\n"
-        f"🎯 <b>Chế độ:</b> Quét video/phim ({scope_desc}){limit_desc}{filter_block}{linked_info}\n"
-        f"👥 <b>Nhóm đích:</b> <code>{target_group_id}</code>\n"
-        f"🎬 <b>Topic Movie:</b> <code>{target_topic_id}</code>{mode_notice}\n"
+        f"🔍 <b>Phạm vi:</b> Quét video/phim ({scope_desc}){limit_desc}{filter_block}{linked_info}{mode_notice}\n"
         f"⏳ Đang bắt đầu quét lịch sử tin nhắn...",
         reply_markup=InlineKeyboardMarkup([[
             InlineKeyboardButton("🛑 Dừng đồng bộ", callback_data="cancel_sync_saved")
