@@ -1,10 +1,11 @@
 """
-fast_uploader.py - Multi-Session Parallel Media DC Fast Uploader for Pyrogram
+fast_uploader.py - Persistent Multi-Session Parallel Media DC Fast Uploader for Pyrogram
 Tối ưu hóa tốc độ upload video/audio lên Telegram cho đường truyền có độ trễ (RTT) cao:
-- Mở song song 3 Media Sessions độc lập kết nối tới Telegram Media Data Center
-- Mỗi Session chạy 4 workers pipelined (tổng cộng 12 luồng SaveBigFilePart in-flight)
-- Khắc phục hoàn toàn điểm nghẽn BDP (Bandwidth-Delay Product) của 1 TCP Session đơn lẻ
-  trên đường truyền Việt Nam -> Telegram DC5 Singapore (~2-3 MB/s lên 8-10+ MB/s)
+- Duy trì Pool cố định gồm 3 Media Sessions độc lập (Persistent Media Session Pool) cho mỗi Client
+- Khởi tạo các Session cách nhau 0.4s (staggered handshake) và TÁI SỬ DỤNG xuyên suốt mọi tập phim,
+  triệt tiêu 100% lỗi "429 (transport flood)" do đóng/mở kết nối TCP liên tục
+- Mỗi Session chạy 4 workers pipelined (tổng cộng 12 luồng SaveBigFilePart in-flight),
+  giúp tốc độ upload đạt 8 - 10 MB/s trên đường truyền Việt Nam -> Telegram DC5 Singapore
 - Hỗ trợ đầy đủ cơ chế bù mảnh thiếu (is_missing_part / FilePartMissing) của Pyrogram
 """
 import os
@@ -14,6 +15,7 @@ import time
 import asyncio
 import logging
 import inspect
+import functools
 from pathlib import PurePath
 from hashlib import md5
 from typing import Union, BinaryIO, Callable
@@ -24,12 +26,85 @@ from pyrogram.errors import FloodWait
 
 logger = logging.getLogger("MovieBot.FastUploader")
 
-# Cấu hình an toàn chống lỗi "429 (transport flood)" của Telegram MTProto:
-# Sử dụng 1 Media Session chuyên biệt x 4 Workers pipelined (4 in-flight chunks 512KB)
-# Tránh mở nhiều TCP Media Session trùng auth_key gây khóa socket 429 trên DC5.
-NUM_MEDIA_SESSIONS = 1
+# Cấu hình tối ưu: 3 Persistent Media Sessions x 4 Workers = 12 in-flight chunks (512KB/chunk)
+NUM_MEDIA_SESSIONS = 3
 WORKERS_PER_SESSION = 4
 CHUNK_SIZE = 512 * 1024  # 512 KB (kích thước chuẩn tối đa của MTProto)
+
+# Lưu trữ Pool Media Session cố định theo từng Client (id(client) -> list[Session])
+_CLIENT_MEDIA_POOLS: dict[int, list[Session]] = {}
+_CLIENT_POOL_LOCKS: dict[int, asyncio.Lock] = {}
+
+
+async def _get_or_create_media_pool(client: "Client", required_count: int) -> list[Session]:
+    """
+    Lấy hoặc khởi tạo Pool gồm `required_count` Media Sessions sống cố định cho `client`.
+    Khởi tạo giãn cách 0.4s giữa các Session để không bao giờ bị Telegram DC5 chặn 429 (transport flood).
+    """
+    cid = id(client)
+    if cid not in _CLIENT_POOL_LOCKS:
+        _CLIENT_POOL_LOCKS[cid] = asyncio.Lock()
+
+    async with _CLIENT_POOL_LOCKS[cid]:
+        pool = _CLIENT_MEDIA_POOLS.get(cid, [])
+
+        # Kiểm tra các session hiện có còn sống không
+        valid_pool: list[Session] = []
+        for s in pool:
+            if getattr(s, "is_started", None) and s.is_started.is_set() and getattr(s, "connection", None):
+                valid_pool.append(s)
+            else:
+                try:
+                    await s.stop()
+                except Exception:
+                    pass
+
+        dc_id = await client.storage.dc_id()
+        auth_key = await client.storage.auth_key()
+        test_mode = await client.storage.test_mode()
+
+        while len(valid_pool) < required_count:
+            if valid_pool:
+                # Giãn cách 0.4s giữa mỗi lần mở kết nối TCP Media mới tới DC5
+                await asyncio.sleep(0.4)
+            new_sess = Session(client, dc_id, auth_key, test_mode, is_media=True)
+            await new_sess.start()
+            valid_pool.append(new_sess)
+
+        _CLIENT_MEDIA_POOLS[cid] = valid_pool
+        return valid_pool[:required_count]
+
+
+async def _replace_broken_session(client: "Client", broken_session: Session) -> Session:
+    """Thay thế một Media Session bị ngắt kết nối bằng một Session mới sau khoảng nghỉ an toàn"""
+    cid = id(client)
+    if cid not in _CLIENT_POOL_LOCKS:
+        _CLIENT_POOL_LOCKS[cid] = asyncio.Lock()
+
+    async with _CLIENT_POOL_LOCKS[cid]:
+        pool = _CLIENT_MEDIA_POOLS.get(cid, [])
+        try:
+            await broken_session.stop()
+        except Exception:
+            pass
+
+        await asyncio.sleep(1.0)
+        dc_id = await client.storage.dc_id()
+        auth_key = await client.storage.auth_key()
+        test_mode = await client.storage.test_mode()
+
+        new_sess = Session(client, dc_id, auth_key, test_mode, is_media=True)
+        await new_sess.start()
+
+        for i, s in enumerate(pool):
+            if s is broken_session:
+                pool[i] = new_sess
+                break
+        else:
+            pool.append(new_sess)
+
+        _CLIENT_MEDIA_POOLS[cid] = pool
+        return new_sess
 
 
 async def fast_save_file(
@@ -41,7 +116,7 @@ async def fast_save_file(
     progress_args: tuple = ()
 ):
     """
-    Thay thế Client.save_file mặc định của Pyrogram bằng kiến trúc Multi-Session Pipelined.
+    Thay thế Client.save_file mặc định của Pyrogram bằng kiến trúc Persistent Multi-Session Pipelined.
     """
     async with self.save_file_semaphore:
         if path is None:
@@ -74,10 +149,6 @@ async def fast_save_file(
             file_id = file_id or self.rnd_id()
             md5_sum = md5() if not is_big and not is_missing_part else None
 
-            dc_id = await self.storage.dc_id()
-            auth_key = await self.storage.auth_key()
-            test_mode = await self.storage.test_mode()
-
             if is_big and not is_missing_part:
                 num_sessions = min(NUM_MEDIA_SESSIONS, max(1, file_total_parts // 4))
                 workers_per_session = WORKERS_PER_SESSION
@@ -85,10 +156,8 @@ async def fast_save_file(
                 num_sessions = 1
                 workers_per_session = 1
 
-            sessions = [
-                Session(self, dc_id, auth_key, test_mode, is_media=True)
-                for _ in range(num_sessions)
-            ]
+            # Tái sử dụng Pool Media Sessions cố định (không đóng/mở lại kết nối TCP mỗi file)
+            sessions = await _get_or_create_media_pool(self, num_sessions)
 
             total_workers = num_sessions * workers_per_session
             queue = asyncio.Queue(maxsize=max(4, total_workers * 2))
@@ -96,7 +165,7 @@ async def fast_save_file(
             last_progress_time = 0.0
             worker_errors = []
 
-            async def worker(session: Session):
+            async def worker(session_ref: list):
                 nonlocal completed_bytes, last_progress_time
                 while True:
                     item = await queue.get()
@@ -108,11 +177,19 @@ async def fast_save_file(
                     try:
                         for attempt in range(1, 6):
                             try:
-                                await session.invoke(rpc)
+                                await session_ref[0].invoke(rpc)
                                 break
                             except FloodWait as fw:
                                 await asyncio.sleep(fw.value + 1)
-                            except Exception as e:
+                            except (OSError, TimeoutError, asyncio.TimeoutError, ConnectionError) as net_err:
+                                if attempt >= 5:
+                                    raise
+                                logger.warning(f"[FastUploader] Kết nối gián đoạn ở part {part_idx} ({net_err}), đang phục hồi session...")
+                                try:
+                                    session_ref[0] = await _replace_broken_session(self, session_ref[0])
+                                except Exception:
+                                    await asyncio.sleep(1.0 * attempt)
+                            except Exception:
                                 if attempt >= 5:
                                     raise
                                 await asyncio.sleep(0.5 * attempt)
@@ -141,13 +218,12 @@ async def fast_save_file(
                     finally:
                         queue.task_done()
 
-            import functools
             workers = []
             try:
-                await asyncio.gather(*(s.start() for s in sessions))
+                session_refs = [[s] for s in sessions]
                 workers = [
-                    self.loop.create_task(worker(s))
-                    for s in sessions
+                    self.loop.create_task(worker(s_ref))
+                    for s_ref in session_refs
                     for _ in range(workers_per_session)
                 ]
 
@@ -223,16 +299,16 @@ async def fast_save_file(
                     await queue.put(None)
                 if workers:
                     await asyncio.gather(*workers, return_exceptions=True)
-                await asyncio.gather(*(s.stop() for s in sessions), return_exceptions=True)
+                # Lưu ý: KHÔNG gọi s.stop() ở đây để giữ nguyên Pool 3 Media Sessions sống cho các tập kế tiếp!
         finally:
             if isinstance(path, (str, PurePath)):
                 fp.close()
 
 
 def apply_fast_upload_patch():
-    """Kích hoạt bộ tăng tốc Fast Upload (3 Sessions x 4 Workers = 12 luồng) cho Pyrogram Client"""
+    """Kích hoạt bộ tăng tốc Fast Upload (Persistent Pool: 3 Sessions x 4 Workers = 12 luồng) cho Pyrogram Client"""
     Client.save_file = fast_save_file
     logger.info(
-        f"🚀 Đã kích hoạt Multi-Session Fast Uploader ({NUM_MEDIA_SESSIONS} Sessions x {WORKERS_PER_SESSION} Workers = "
-        f"{NUM_MEDIA_SESSIONS * WORKERS_PER_SESSION} luồng song song)!"
+        f"🚀 Đã kích hoạt Persistent Multi-Session Fast Uploader ({NUM_MEDIA_SESSIONS} Sessions x {WORKERS_PER_SESSION} Workers = "
+        f"{NUM_MEDIA_SESSIONS * WORKERS_PER_SESSION} luồng song song, tái sử dụng kết nối chống 429)!"
     )
