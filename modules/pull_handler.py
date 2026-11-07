@@ -245,7 +245,11 @@ def is_direct_stream(url: str) -> bool:
     u = url.lower()
     clean_u = u.split("?")[0]
     stream_exts = (".m3u8", ".mp4", ".mkv", ".webm", ".ts", ".m4v", ".mp3", ".m4a")
-    return any(clean_u.endswith(ext) for ext in stream_exts) or "/hls/" in u or "manifest" in u
+    if any(clean_u.endswith(ext) for ext in stream_exts):
+        return True
+    if any(k in u for k in [".m3u8", "/hls/", "manifest", "helvid.com/m/", "upload18", "/s/", "/v/"]):
+        return True
+    return False
 
 
 async def execute_pull_request(data: Dict[str, Any], client: Client = bot, message: Message = None) -> Dict[str, Any]:
@@ -262,23 +266,30 @@ async def execute_pull_request(data: Dict[str, Any], client: Client = bot, messa
     parsed_u = urlparse(url)
     domain_lower = (parsed_u.netloc or "").lower()
 
-    # Tự động giải mã nếu path là base64 của Surrit/Sixst (/v/...)
+    # Tự động giải mã nếu path là base64 của Surrit/Sixst (/v/...) - trừ Helvid vì Helvid yêu cầu giữ nguyên /m/L3Yv...
     path_stripped = (parsed_u.path or "").strip("/")
-    if path_stripped.startswith("L3Yv") or "/L3Yv" in url:
+    if "helvid" not in domain_lower and (path_stripped.startswith("L3Yv") or "/L3Yv" in url):
         try:
             import base64
-            b64_candidate = path_stripped.split("/")[0] if "/" in path_stripped else path_stripped
-            pad = len(b64_candidate) % 4
-            if pad:
-                b64_candidate += "=" * (4 - pad)
-            decoded_path = base64.b64decode(b64_candidate).decode("utf-8", errors="ignore")
-            if decoded_path.startswith("/v/"):
-                url = f"{parsed_u.scheme}://{parsed_u.netloc}{decoded_path}"
-                if parsed_u.query:
-                    url += f"?{parsed_u.query}"
-                parsed_u = urlparse(url)
-                domain_lower = (parsed_u.netloc or "").lower()
-                logger.info(f"[Pull] Đã giải mã path base64 Surrit thành: {url}")
+            b64_candidate = path_stripped
+            if "/" in b64_candidate:
+                parts = b64_candidate.split("/")
+                for p in parts:
+                    if p.startswith("L3Yv"):
+                        b64_candidate = p
+                        break
+            if b64_candidate.startswith("L3Yv"):
+                pad = len(b64_candidate) % 4
+                if pad:
+                    b64_candidate += "=" * (4 - pad)
+                decoded_path = base64.b64decode(b64_candidate).decode("utf-8", errors="ignore")
+                if decoded_path.startswith("/v/"):
+                    url = f"{parsed_u.scheme}://{parsed_u.netloc}{decoded_path}"
+                    if parsed_u.query:
+                        url += f"?{parsed_u.query}"
+                    parsed_u = urlparse(url)
+                    domain_lower = (parsed_u.netloc or "").lower()
+                    logger.info(f"[Pull] Đã giải mã path base64 Surrit thành: {url}")
         except Exception as e_b64:
             logger.debug(f"[Pull] Không thể giải mã base64 path: {e_b64}")
 
@@ -303,6 +314,8 @@ async def execute_pull_request(data: Dict[str, Any], client: Client = bot, messa
     if not referer:
         if any(k in domain_lower for k in ["missav", "surrit", "sixst"]):
             referer = "https://missav.ai/"
+        elif any(k in domain_lower for k in ["helvid", "upload18"]):
+            referer = "https://upload18.org/"
         elif "xxvn" in domain_lower:
             referer = f"{parsed_u.scheme}://{parsed_u.netloc}/"
         elif "avdb" in domain_lower:
@@ -316,6 +329,8 @@ async def execute_pull_request(data: Dict[str, Any], client: Client = bot, messa
 
     if not source:
         if any(k in domain_lower or k in (referer or "") for k in ["missav", "surrit", "sixst"]):
+            source = "missav"
+        elif any(k in domain_lower or k in (referer or "") for k in ["helvid", "upload18"]):
             source = "missav"
         elif "xxvn" in domain_lower or "xxvn" in (referer or ""):
             source = "xxvn"
