@@ -65,6 +65,8 @@ class MovieApiServer:
         self.app.router.add_get("/api/external/movie/{slug}", self.get_external_movie)
         self.app.router.add_post("/api/external/download", self.download_external)
         self.app.router.add_post("/api/pull", self.pull_stream_api)
+        self.app.router.add_post("/api/restart", self.restart_api)
+        self.app.router.add_get("/api/restart", self.restart_api)
 
     async def get_external_latest(self, request: web.Request):
         page = int(request.query.get("page", 1))
@@ -159,6 +161,17 @@ class MovieApiServer:
             response = web.json_response({"success": False, "error": str(e)}, status=500)
             await handle_cors(request, response)
             return response
+
+    async def restart_api(self, request: web.Request):
+        """API endpoint để khởi động lại MovieBot Service (NSSM tự khôi phục sau khi exit)"""
+        logger.info("[MovieAPI] Nhận yêu cầu khởi động lại Service từ API...")
+        async def _do_restart():
+            await asyncio.sleep(1)
+            os._exit(0)
+        asyncio.create_task(_do_restart())
+        response = web.json_response({"success": True, "message": "MovieBot dang khoi dong lai trong 1 giay..."})
+        await handle_cors(request, response)
+        return response
 
     async def pull_stream_api(self, request: web.Request):
         """API endpoint để MWPlayer hoặc hệ thống ngoài kích hoạt kéo phim về Telegram"""
