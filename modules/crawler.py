@@ -8,7 +8,7 @@ import hmac
 import hashlib
 import unicodedata
 from typing import List, Dict, Optional, Any
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, urlparse, urljoin
 
 import db
 
@@ -415,12 +415,20 @@ class MovieCrawler:
 
 
     # ==========================================================
-    # 4. TRÍCH XUẤT LUỒNG STREAM / M3U8 (STREAM RESOLVER)
+    # 4. TRÍCH XUẤT LUỒNG STREAM / M3U8 & SUBTITLE (STREAM RESOLVER)
     # ==========================================================
-    async def _resolve_vsmov_m3u8(self, embed_url: str) -> str:
-        """Bóc tách signedMasterUrl có chữ ký token từ trang embed của VSMov"""
+    async def _resolve_vsmov_info(self, embed_url: str) -> tuple:
+        """
+        Bóc tách signedMasterUrl có chữ ký token và danh sách file phụ đề (.vtt) từ trang embed của VSMov.
+        Trả về tuple: (stream_url, sub_url, subtitles_list)
+        """
         if not embed_url:
-            return ""
+            return "", None, []
+
+        m3u8_url = ""
+        sub_url = None
+        subtitles = []
+
         try:
             headers = {
                 "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
@@ -432,17 +440,53 @@ class MovieCrawler:
                         html = await resp.text()
                         m = re.search(r'signedMasterUrl\s*:\s*["\']([^"\']+)["\']', html)
                         if m and m.group(1):
-                            return m.group(1).replace("\\/", "/")
+                            m3u8_url = m.group(1).replace("\\/", "/")
+
+                        sub_match = re.search(r'subtitles\s*:\s*(\[[^\]]*\])', html)
+                        if sub_match:
+                            try:
+                                raw_subs = json.loads(sub_match.group(1))
+                                for s in raw_subs:
+                                    s_url = s.get("url", "")
+                                    if s_url:
+                                        full_sub_url = urljoin(embed_url, s_url)
+                                        subtitles.append({
+                                            "name": s.get("name", ""),
+                                            "url": full_sub_url,
+                                            "code": s.get("code", "")
+                                        })
+                            except Exception as je:
+                                logger.debug(f"[VSMov] Lỗi parse JSON subtitles: {je}")
         except Exception as e:
-            logger.debug(f"[VSMov] Không bóc được signedMasterUrl ({e}), fallback link master.")
+            logger.debug(f"[VSMov] Không bóc được embed info ({e})")
 
-        if "/video/" in embed_url:
-            clean_url = embed_url.split("?")[0].rstrip("/")
-            return clean_url.replace("/video/", "/stream/") + "/master.m3u8"
-        return embed_url
+        if not m3u8_url:
+            if "/video/" in embed_url:
+                clean_url = embed_url.split("?")[0].rstrip("/")
+                m3u8_url = clean_url.replace("/video/", "/stream/") + "/master.m3u8"
+            else:
+                m3u8_url = embed_url
 
-    async def extract_episode_stream(self, detail: Dict[str, Any], server_idx: int = 0, ep_idx: int = 0) -> Optional[Dict[str, str]]:
-        """Bóc tách thông tin tập, link phát m3u8 direct và Referer chuẩn xác"""
+        # Ưu tiên phụ đề tiếng Việt (code == 'vie' hoặc tên chứa 'việt' / 'viet')
+        if subtitles:
+            for s in subtitles:
+                c = s.get("code", "").lower()
+                n = s.get("name", "").lower()
+                if c in ("vie", "vi", "vn") or "việt" in n or "viet" in n:
+                    sub_url = s["url"]
+                    break
+            if not sub_url:
+                sub_url = subtitles[0]["url"]
+
+        return m3u8_url, sub_url, subtitles
+
+    async def _resolve_vsmov_m3u8(self, embed_url: str) -> str:
+        """Bóc tách signedMasterUrl có chữ ký token từ trang embed của VSMov (hàm tương thích ngược)"""
+        m3u8_url, _, _ = await self._resolve_vsmov_info(embed_url)
+        return m3u8_url
+
+    async def extract_episode_stream(self, detail: Dict[str, Any], server_idx: int = 0, ep_idx: int = 0) -> Optional[Dict[str, Any]]:
+        """Bóc tách thông tin tập, link phát m3u8 direct, phụ đề .vtt (nếu có) và Referer chuẩn xác"""
         try:
             source = detail.get("source") or "phimapi"
             episodes = detail.get("episodes", [])
@@ -461,10 +505,17 @@ class MovieCrawler:
             link_m3u8 = ep.get("link_m3u8", "")
             link_embed = ep.get("link_embed", "")
 
+            sub_url = None
+            subtitles = []
+
             # Xử lý theo từng nguồn
             if source == "vsmov":
                 referer = "https://vsmov.com/"
-                if not link_m3u8 and link_embed:
+                if link_embed:
+                    res_m3u8, sub_url, subtitles = await self._resolve_vsmov_info(link_embed)
+                    if not link_m3u8:
+                        link_m3u8 = res_m3u8
+                elif not link_m3u8 and "/video/" in link_embed:
                     link_m3u8 = await self._resolve_vsmov_m3u8(link_embed)
                 stream_url = link_m3u8
             else:  # phimapi
@@ -479,7 +530,9 @@ class MovieCrawler:
                 "link_m3u8": link_m3u8,
                 "link_embed": link_embed,
                 "stream_url": stream_url,
-                "referer": referer
+                "referer": referer,
+                "sub_url": sub_url,
+                "subtitles": subtitles
             }
         except Exception as e:
             logger.error(f"[Crawler] Lỗi bóc tách stream tập phim: {e}")

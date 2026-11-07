@@ -547,6 +547,26 @@ async def cmd_logs(client: Client, message: Message):
     await message.reply_text(f"{header}<code>{html.escape(logs_text)}</code>{footer}")
 
 
+@bot.on_message(filters.command(["restart", "reboot"]) & (ALLOWED_GROUP_FILTER | filters.private))
+async def cmd_restart(client: Client, message: Message):
+    sender_id = message.from_user.id if message.from_user else None
+    if sender_id and not is_authorized_admin(sender_id):
+        return
+    await message.reply_text("🔄 <b>Đang khởi động lại MovieBot Service...</b> (Sẽ tự động online lại sau 3 giây)")
+    await asyncio.sleep(1)
+    os._exit(0)
+
+
+@user.on_message((filters.me | filters.outgoing) & filters.command(["restart", "reboot"], prefixes=["/", "."]))
+async def user_cmd_restart(client: Client, message: Message):
+    raw_text = getattr(message, "text", "") or ""
+    if message.chat.id in CONTROL_CHATS and raw_text.startswith("/"):
+        return
+    await message.reply_text("🔄 <b>Đang khởi động lại MovieBot Service qua Userbot...</b>")
+    await asyncio.sleep(1)
+    os._exit(0)
+
+
 @bot.on_message(ALLOWED_GROUP_FILTER & (filters.command("source") | filters.regex(r"^⚙️ Nguồn Referer$")))
 async def cmd_source(client: Client, message: Message):
     user_id = message.from_user.id if message.from_user else message.chat.id
