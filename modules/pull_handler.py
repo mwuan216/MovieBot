@@ -8,6 +8,7 @@ import re
 import json
 import html
 import time
+import asyncio
 import logging
 from typing import Dict, Any, Optional, Tuple
 from urllib.parse import urlparse
@@ -193,25 +194,37 @@ def parse_pull_command(text: str) -> Tuple[Optional[Dict[str, Any]], Optional[st
                 return None, f"Lỗi cú pháp JSON: {e}"
 
     # 2. Phân tích kiểu Key-Value (CLI style)
-    # Hỗ trợ: key="value with spaces", key='value', key=value
-    kv_pattern = re.compile(r'(\b[a-zA-Z_][a-zA-Z0-9_]*)=(?:"([^"]*)"|\'([^\']*)\'|(\S+))')
+    # QUAN TRỌNG: Phải bóc tách URL ra trước để tránh việc query parameters trong URL
+    # (như ?e=123&name=upload18&d=apple) bị regex key=value bắt nhầm và cắt mất query string!
     raw_kv: Dict[str, Any] = {}
+    extracted_url = None
+
+    # 2.1. Kiểm tra cờ URL tường minh (url=..., stream_url=..., link=..., video_url=...)
+    url_flag_m = re.search(r'\b(?:url|stream_url|link|video_url)=(?:"([^"]*)"|\'([^\']*)\'|(\S+))', payload, re.IGNORECASE)
+    if url_flag_m:
+        extracted_url = url_flag_m.group(1) or url_flag_m.group(2) or url_flag_m.group(3)
+        # Xóa cờ URL ra khỏi payload trước khi phân tích các cờ khác
+        payload = payload[:url_flag_m.start()] + ' ' + payload[url_flag_m.end():]
+    else:
+        # 2.2. Tìm URL trần đầu tiên (https?://...)
+        bare_url_m = re.search(r'(https?://[^\s"\'>]+)', payload)
+        if bare_url_m:
+            extracted_url = bare_url_m.group(1)
+            # Xóa URL ra khỏi payload
+            payload = payload[:bare_url_m.start()] + ' ' + payload[bare_url_m.end():]
+
+    if extracted_url:
+        raw_kv["url"] = extracted_url.strip()
+
+    # 2.3. Quét các tham số key=value còn lại (title="...", ref="...", dest="...", topic="...", etc.)
+    kv_pattern = re.compile(r'(\b[a-zA-Z_][a-zA-Z0-9_]*)=(?:"([^"]*)"|\'([^\']*)\'|(\S+))')
     for m in kv_pattern.finditer(payload):
         k = m.group(1).lower()
         val = m.group(2) if m.group(2) is not None else (m.group(3) if m.group(3) is not None else m.group(4))
         raw_kv[k] = val
 
-    # Loại bỏ các cặp key=value ra khỏi payload để lấy URL hoặc title còn lại
+    # 2.4. Loại bỏ các cặp key=value ra khỏi payload để lấy phần title còn dư (nếu người dùng viết /pull <url> Tên Phim)
     remainder = kv_pattern.sub(' ', payload).strip()
-
-    # Tìm URL trong remainder nếu chưa có url trong key=value
-    if "url" not in raw_kv:
-        url_match = re.search(r'(https?://[^\s"\']+)', remainder)
-        if url_match:
-            raw_kv["url"] = url_match.group(1)
-            remainder = re.sub(re.escape(url_match.group(1)), '', remainder).strip()
-
-    # Nếu remainder còn chuỗi chữ mà chưa có title -> gán làm title
     if remainder and "title" not in raw_kv:
         # Lọc bỏ dấu ngoặc nhọn thừa nếu có
         clean_rem = remainder.strip(' "\'{}')
@@ -246,6 +259,29 @@ async def execute_pull_request(data: Dict[str, Any], client: Client = bot, messa
     if not url:
         return {"success": False, "error": "Thiếu URL luồng video hoặc trang web."}
 
+    parsed_u = urlparse(url)
+    domain_lower = (parsed_u.netloc or "").lower()
+
+    # Tự động giải mã nếu path là base64 của Surrit/Sixst (/v/...)
+    path_stripped = (parsed_u.path or "").strip("/")
+    if path_stripped.startswith("L3Yv") or "/L3Yv" in url:
+        try:
+            import base64
+            b64_candidate = path_stripped.split("/")[0] if "/" in path_stripped else path_stripped
+            pad = len(b64_candidate) % 4
+            if pad:
+                b64_candidate += "=" * (4 - pad)
+            decoded_path = base64.b64decode(b64_candidate).decode("utf-8", errors="ignore")
+            if decoded_path.startswith("/v/"):
+                url = f"{parsed_u.scheme}://{parsed_u.netloc}{decoded_path}"
+                if parsed_u.query:
+                    url += f"?{parsed_u.query}"
+                parsed_u = urlparse(url)
+                domain_lower = (parsed_u.netloc or "").lower()
+                logger.info(f"[Pull] Đã giải mã path base64 Surrit thành: {url}")
+        except Exception as e_b64:
+            logger.debug(f"[Pull] Không thể giải mã base64 path: {e_b64}")
+
     title = data.get("title", "").strip()
     referer = data.get("referer", "").strip()
     origin = data.get("origin", "").strip()
@@ -261,12 +297,11 @@ async def execute_pull_request(data: Dict[str, Any], client: Client = bot, messa
     source = data.get("source", "").strip()
     is_audio = bool(data.get("is_audio", False))
 
-    parsed_u = urlparse(url)
-    domain_lower = (parsed_u.netloc or "").lower()
+    logger.info(f"[Pull] Nhận lệnh kéo phim: URL={url}, Title='{title}', Referer='{referer}', Dest={dest}, Topic={topic}")
 
     # Tự động suy luận referer / origin / source theo domain nếu thiếu
     if not referer:
-        if "missav" in domain_lower:
+        if any(k in domain_lower for k in ["missav", "surrit", "sixst"]):
             referer = "https://missav.ai/"
         elif "xxvn" in domain_lower:
             referer = f"{parsed_u.scheme}://{parsed_u.netloc}/"
@@ -280,11 +315,11 @@ async def execute_pull_request(data: Dict[str, Any], client: Client = bot, messa
         origin = f"{p_ref.scheme}://{p_ref.netloc}"
 
     if not source:
-        if "missav" in domain_lower or "missav" in referer:
+        if any(k in domain_lower or k in (referer or "") for k in ["missav", "surrit", "sixst"]):
             source = "missav"
-        elif "xxvn" in domain_lower or "xxvn" in referer:
+        elif "xxvn" in domain_lower or "xxvn" in (referer or ""):
             source = "xxvn"
-        elif "avdb" in domain_lower or "avdb" in referer:
+        elif "avdb" in domain_lower or "avdb" in (referer or ""):
             source = "avdb"
         else:
             source = "mwplayer"

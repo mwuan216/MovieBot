@@ -482,7 +482,7 @@ def extract_missav(page_url: str) -> dict:
     }
 
     try:
-        r = cffi_requests.get(page_url, headers=headers, impersonate='chrome120', timeout=15)
+        r = cffi_requests.get(page_url, headers=headers, impersonate='chrome120', timeout=15, dns=['8.8.8.8', '1.1.1.1'])
         if r.status_code != 200 or not r.text:
             return None
         page_html = r.text
@@ -520,20 +520,21 @@ def extract_missav(page_url: str) -> dict:
         unpacked = unpack_dean_edwards(p, int(a), int(c), k)
         m_playlist = re.search(r"https?://[^\s'\",;]+/playlist\.m3u8", unpacked)
         if m_playlist:
-            playlist_url = m_playlist.group(0)
+            playlist_url = m_playlist.group(0).rstrip('\\\'\" ;')
 
         m3u8_all = re.findall(r"(https?://[^\s'\",;]+(?:/\d+p/video\.m3u8|\.m3u8))", unpacked)
         for u in m3u8_all:
-            if "playlist" not in u:
-                q_match = re.search(r'/(\d{3,4})p/', u)
+            clean_u = u.rstrip('\\\'\" ;')
+            if "playlist" not in clean_u:
+                q_match = re.search(r'/(\d{3,4})p/', clean_u)
                 if q_match:
-                    direct_streams[f"{q_match.group(1)}p"] = u
+                    direct_streams[f"{q_match.group(1)}p"] = clean_u
 
     if not playlist_url and not direct_streams:
         # Kiểm tra nếu có m3u8 trực tiếp trong mã HTML không bị mã hóa
         direct_m3u8 = re.search(r"https?://[^\s'\",;]+surrit\.com[^\s'\",;]+\.m3u8", page_html)
         if direct_m3u8:
-            playlist_url = direct_m3u8.group(0)
+            playlist_url = direct_m3u8.group(0).rstrip('\\\'\" ;')
         else:
             return None
 
@@ -550,6 +551,7 @@ def extract_missav(page_url: str) -> dict:
                 playlist_url,
                 headers={'Referer': f"{page_origin}/", 'User-Agent': headers['User-Agent']},
                 impersonate='chrome120',
+                dns=['8.8.8.8', '1.1.1.1'],
                 timeout=10
             )
             if pl_resp.status_code == 200:
