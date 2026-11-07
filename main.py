@@ -55,6 +55,7 @@ import modules.cut
 import modules.admin
 import modules.antigravity
 import modules.crawler_handlers
+import modules.pull_handler
 
 
 async def send_startup_notification(resumed_stats: dict = None):

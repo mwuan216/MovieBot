@@ -188,6 +188,7 @@ async def register_bot_commands(client: Client, scope_type: str = "default") -> 
         BotCommand("filter", "🎯 Lọc phim kết hợp: Năm + Quốc gia + Thể loại (vd: /filter 2024 trung-quoc co-trang)"),
         BotCommand("dl", "🔢 Tải tập theo khoảng (vd: /dl lan-huong-nhu-co 17-40)"),
         BotCommand("crawl_pull", "🚀 Kéo phim hàng loạt về Cloud Tele (chống trùng lặp)"),
+        BotCommand("pull", "🌐 Kéo phim từ nguồn ngoài / MWPlayer (avdb, xxvn, missav, m3u8)"),
         BotCommand("concurrency", "⚡/🔄 Đổi chế độ: Tải tuần tự (1 job) hoặc Song song (2 job)"),
         BotCommand("source_movie", "🌐 Đổi kho phim (KKPhim, VSMov)"),
         BotCommand("mode", "🔄 Đổi chế độ: Tải Phim hoặc Tải MP3"),

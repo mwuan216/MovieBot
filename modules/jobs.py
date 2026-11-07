@@ -419,6 +419,7 @@ async def enqueue_download_job(client: Client, message: Message, task: dict, sel
     except Exception as e:
         logger.debug(f"Không thể lưu persistent job #{job.job_id}: {e}")
     QUEUE_NOTIFY_EVENT.set()
+    return job
 
 
 async def run_pipeline_job(job: DownloadJob):
@@ -544,7 +545,40 @@ async def run_pipeline_job(job: DownloadJob):
         target_thread_id = None
         dest_title = "Saved Messages"
 
-        if not job.is_audio_only and vault_topics.get("topic_movie"):
+        # Kiểm tra nếu job có custom destination (từ lệnh /pull của MWPlayer hoặc API)
+        custom_dest = (job.stream_info.get("dest") if isinstance(job.stream_info, dict) else None)
+        if not custom_dest and isinstance(job.crawler_meta, dict):
+            custom_dest = job.crawler_meta.get("dest")
+
+        custom_topic = (job.stream_info.get("topic") if isinstance(job.stream_info, dict) else None)
+        if custom_topic is None and isinstance(job.crawler_meta, dict):
+            custom_topic = job.crawler_meta.get("topic")
+
+        if custom_dest or (custom_topic is not None and str(custom_topic).strip() != ""):
+            if custom_dest:
+                try:
+                    target_dest = int(custom_dest)
+                except ValueError:
+                    target_dest = str(custom_dest).strip()
+            else:
+                raw_dest = movie_gid_val or group_id_val or db.get_upload_destination() or "me"
+                try:
+                    target_dest = int(raw_dest)
+                except ValueError:
+                    target_dest = raw_dest
+
+            if custom_topic is not None and str(custom_topic).strip() not in ("", "0", "none", "null"):
+                try:
+                    target_thread_id = int(custom_topic)
+                except ValueError:
+                    target_thread_id = None
+            else:
+                target_thread_id = None
+
+            dest_title = "Saved Messages" if str(target_dest).lower() == "me" else f"Chat {target_dest}"
+            if target_thread_id:
+                dest_title = f"{dest_title} (Topic #{target_thread_id})"
+        elif not job.is_audio_only and vault_topics.get("topic_movie"):
             try:
                 target_thread_id = int(vault_topics["topic_movie"])
             except ValueError:
@@ -577,6 +611,13 @@ async def run_pipeline_job(job: DownloadJob):
             except ValueError:
                 target_dest = raw_dest
             dest_title = "Saved Messages" if str(target_dest) == "me" else f"Kênh/Chat ({target_dest})"
+
+        if str(target_dest).lower() != "me":
+            try:
+                from modules.core import ensure_userbot_in_chat
+                await ensure_userbot_in_chat(target_dest)
+            except Exception as e_join:
+                logger.debug(f"Userbot ensure join {target_dest} note: {e_join}")
 
         job.state = "WAITING_UPLOAD"
         media_icon = "🎵" if job.is_audio_only else "🎬"
@@ -624,6 +665,25 @@ async def run_pipeline_job(job: DownloadJob):
                 tmdb_tag = f"#tmdb_{tmdb_id}"
                 if tmdb_tag not in hashtags:
                     hashtags = f"{hashtags} {tmdb_tag}".strip()
+
+            # Bổ sung hashtag tùy chỉnh (từ MWPlayer hoặc /pull)
+            custom_tags = (
+                (job.stream_info.get("tags") if isinstance(job.stream_info, dict) else None)
+                or (job.crawler_meta.get("tags") if isinstance(job.crawler_meta, dict) else None)
+                or (job.stream_info.get("tag") if isinstance(job.stream_info, dict) else None)
+            )
+            if custom_tags:
+                if isinstance(custom_tags, str):
+                    tag_items = [t.strip() for t in re.split(r'[,;\s]+', custom_tags) if t.strip()]
+                elif isinstance(custom_tags, (list, tuple, set)):
+                    tag_items = [str(t).strip() for t in custom_tags if str(t).strip()]
+                else:
+                    tag_items = []
+                for t in tag_items:
+                    clean_tag = t if t.startswith("#") else f"#{t}"
+                    clean_tag = re.sub(r'[^#\w]', '_', clean_tag)
+                    if clean_tag not in hashtags:
+                        hashtags = f"{hashtags} {clean_tag}".strip()
 
             if job.trim_start and job.trim_end:
                 if job.total_parts > 1:

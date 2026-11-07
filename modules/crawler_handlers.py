@@ -2312,7 +2312,7 @@ async def _run_batch_pull_worker(client: Client, message: Message, filter_type: 
         ACTIVE_BATCH_PULL["cancel"] = False
 
 
-@bot.on_message((filters.command(["crawl_pull", "keophim", "pull", "batch_crawl"]) & (ALLOWED_GROUP_FILTER | filters.private)))
+@bot.on_message((filters.command(["crawl_pull", "keophim", "batch_crawl"]) & (ALLOWED_GROUP_FILTER | filters.private)))
 async def cmd_crawl_pull(client: Client, message: Message):
     """Lệnh kéo phim hàng loạt từ API về Telegram Cloud: /crawl_pull <loại> <giá_trị> [từ_trang] [đến_trang]"""
     args = message.text.split()[1:]

@@ -64,6 +64,7 @@ class MovieApiServer:
         self.app.router.add_get("/api/external/search", self.search_external)
         self.app.router.add_get("/api/external/movie/{slug}", self.get_external_movie)
         self.app.router.add_post("/api/external/download", self.download_external)
+        self.app.router.add_post("/api/pull", self.pull_stream_api)
 
     async def get_external_latest(self, request: web.Request):
         page = int(request.query.get("page", 1))
@@ -155,6 +156,22 @@ class MovieApiServer:
             return response
         except Exception as e:
             logger.error(f"[MovieAPI] Lỗi download_external: {e}")
+            response = web.json_response({"success": False, "error": str(e)}, status=500)
+            await handle_cors(request, response)
+            return response
+
+    async def pull_stream_api(self, request: web.Request):
+        """API endpoint để MWPlayer hoặc hệ thống ngoài kích hoạt kéo phim về Telegram"""
+        try:
+            body = await request.json()
+            from modules.pull_handler import normalize_parsed_data, execute_pull_request
+            norm_data = normalize_parsed_data(body)
+            result = await execute_pull_request(norm_data, client=bot, message=None)
+            response = web.json_response(result)
+            await handle_cors(request, response)
+            return response
+        except Exception as e:
+            logger.error(f"[MovieAPI] Lỗi pull_stream_api: {e}")
             response = web.json_response({"success": False, "error": str(e)}, status=500)
             await handle_cors(request, response)
             return response
