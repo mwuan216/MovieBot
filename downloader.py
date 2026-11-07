@@ -7,6 +7,7 @@ import shutil
 import logging
 import subprocess
 import urllib.request
+import requests
 from urllib.parse import urlparse, urljoin
 import http.server
 import threading
@@ -19,6 +20,32 @@ except Exception:
 import config
 
 logger = logging.getLogger("MovieBot.Downloader")
+
+
+def make_manifest_absolute(content: str, base_url: str) -> str:
+    """
+    Chuyển đổi toàn bộ relative URI (segment .ts, sub-playlist .m3u8, key URI, map URI)
+    trong nội dung file HLS manifest thành Absolute URL (https://...) dựa vào base_url.
+    Đảm bảo khi serve manifest qua local loopback server, yt-dlp sẽ request trực tiếp lên CDN gốc.
+    """
+    def replace_uri(match):
+        rel = match.group(1)
+        return f'URI="{urljoin(base_url, rel)}"'
+
+    lines = content.splitlines()
+    out = []
+    for line in lines:
+        sline = line.strip()
+        if not sline:
+            out.append(line)
+        elif sline.startswith('#'):
+            if 'URI="' in line:
+                out.append(re.sub(r'URI="([^"]+)"', replace_uri, line))
+            else:
+                out.append(line)
+        else:
+            out.append(urljoin(base_url, sline))
+    return '\n'.join(out)
 
 
 class EphemeralManifestHandler(http.server.BaseHTTPRequestHandler):
@@ -725,19 +752,14 @@ def prepare_trimmed_hls_playlist(stream_url: str, headers: dict, start_sec: floa
     if not stream_url or start_sec is None or end_sec is None or end_sec <= start_sec:
         return None, None, None
 
-    req_headers = {
-        'User-Agent': headers.get('User-Agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'),
-        'Accept': '*/*',
-    }
-    if headers.get('Referer'):
-        req_headers['Referer'] = headers['Referer']
-    if headers.get('Cookie'):
-        req_headers['Cookie'] = headers['Cookie']
+    req_headers = dict(headers)
+    if 'User-Agent' not in req_headers:
+        req_headers['User-Agent'] = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'
 
     def fetch_text(url: str) -> str:
-        req = urllib.request.Request(url, headers=req_headers)
-        with urllib.request.urlopen(req, timeout=12) as resp:
-            return resp.read().decode('utf-8', errors='ignore')
+        resp = requests.get(url, headers=req_headers, timeout=15)
+        resp.raise_for_status()
+        return resp.text
 
     try:
         content = fetch_text(stream_url)
@@ -913,23 +935,46 @@ def download_stream(stream_url: str, referer_url: str, origin_url: str = "", coo
     parsed_stream = urlparse(stream_url)
     cdn_origin = f"{parsed_stream.scheme}://{parsed_stream.netloc}"
 
-    # Tu dong dat Referer va Origin cho Surrit / Sixst / MissAV CDN de tranh loi 403 / NoSuchKey
+    # Tu dong dat Referer va Origin cho Surrit / Sixst / MissAV / Helvid CDN de tranh loi 403 / 404
     effective_referer = referer_url if referer_url else f"{cdn_origin}/"
     effective_origin = origin_url if origin_url else cdn_origin
     netloc_lower = (parsed_stream.netloc or "").lower()
-    if any(k in netloc_lower for k in ["surrit", "sixst"]) or "missav" in stream_url.lower():
+    stream_url_lower = stream_url.lower()
+
+    is_helvid = (
+        any(k in netloc_lower for k in ["helvid", "upload18"])
+        or any(k in (referer_url or "").lower() for k in ["helvid", "upload18"])
+        or "d=apple" in stream_url_lower
+    )
+
+    if any(k in netloc_lower for k in ["surrit", "sixst"]) or "missav" in stream_url_lower:
         if not referer_url or "surrit" in referer_url.lower() or "sixst" in referer_url.lower():
             effective_referer = "https://missav.ai/"
         if not origin_url or "surrit" in origin_url.lower() or "sixst" in origin_url.lower():
             effective_origin = "https://missav.ai"
+    elif is_helvid:
+        if not referer_url or "helvid" in referer_url.lower():
+            effective_referer = "https://upload18.org/"
+        if not origin_url or "helvid" in origin_url.lower():
+            effective_origin = "https://upload18.org"
+
+    IOS_SAFARI_UA = (
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) "
+        "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1"
+    )
 
     headers = {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36',
+        'User-Agent': IOS_SAFARI_UA if is_helvid else 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36',
         'Accept': '*/*',
         'Accept-Language': 'vi,en-US;q=0.9,en;q=0.8',
         'Referer': effective_referer,
         'Origin': effective_origin,
     }
+    if is_helvid:
+        headers['Sec-Fetch-Mode'] = 'cors'
+        headers['Sec-Fetch-Site'] = 'cross-site'
+        headers['Sec-Fetch-Dest'] = 'empty'
+
     if cookie_str:
         headers['Cookie'] = cookie_str
 
@@ -1057,19 +1102,20 @@ def download_stream(stream_url: str, referer_url: str, origin_url: str = "", coo
         'progress_hooks': [ytdl_hook],
     }
 
-    if HAS_YTDLP_IMPERSONATE:
+    if HAS_YTDLP_IMPERSONATE and not is_helvid:
         try:
             ydl_opts['impersonate'] = ImpersonateTarget.from_str('chrome')
             ydl_opts['extractor_args'] = {'generic': {'impersonate': ['chrome']}}
         except Exception as e_imp:
             logger.debug(f"[Downloader] Khong the nap yt-dlp impersonate: {e_imp}")
 
-    is_m3u8 = ".m3u8" in stream_url.lower()
+    is_m3u8 = ".m3u8" in stream_url_lower or is_helvid or "/hls/" in stream_url_lower
 
-    # TỐI ƯU HÓA HLS TRIMMING:
+    # TỐI ƯU HÓA HLS TRIMMING & HLS MANIFEST HANDLING:
     # Nếu là luồng .m3u8 và có yêu cầu cắt phân đoạn, tạo playlist HLS con cục bộ
-    # và cấp phát qua local ephemeral HTTP server để yt-dlp chỉ tải đúng các segment cần thiết,
-    # bảo toàn trọn vẹn headers/referer CDN và tránh lỗi 'Unsupported url scheme: c'.
+    # và cấp phát qua local ephemeral HTTP server để yt-dlp chỉ tải đúng các segment cần thiết.
+    # Nếu tải toàn bộ (không cắt) nhưng là luồng Helvid/Upload18 hoặc URL HLS không có đuôi .m3u8 tường minh trong path,
+    # tự động pre-fetch manifest và cấp phát qua local server để yt-dlp nhận diện native HLS và không kích hoạt GenericIE.
     original_stream_url = stream_url
     manifest_server = None
     hls_trimmed_manifest = None
@@ -1104,6 +1150,20 @@ def download_stream(stream_url: str, referer_url: str, origin_url: str = "", coo
                     progress_callback(f"⚡ <b>Đã kích hoạt HLS Smart Trimming:</b>\n✂️ Chỉ tải các phân đoạn từ <code>{format_time(start_sec)} ➔ {format_time(end_sec)}</code>...")
         except Exception:
             pass
+    elif not has_range and (is_helvid or (is_m3u8 and not parsed_stream.path.lower().endswith('.m3u8'))):
+        try:
+            resp = requests.get(stream_url, headers=headers, timeout=15)
+            if resp.status_code == 200 and resp.text.lstrip().startswith('#EXTM3U'):
+                abs_manifest = make_manifest_absolute(resp.text, stream_url)
+                manifest_server = EphemeralManifestServer(abs_manifest.encode('utf-8'))
+                t_srv = threading.Thread(target=manifest_server.serve_forever, daemon=True)
+                t_srv.start()
+                local_port = manifest_server.server_address[1]
+                stream_url = f"http://127.0.0.1:{local_port}/playlist.m3u8"
+                is_m3u8 = True
+                logger.info(f"[Downloader] Đã kích hoạt Local HLS Server cho {parsed_stream.netloc}: {stream_url}")
+        except Exception as e_hls:
+            logger.warning(f"[Downloader] Không thể pre-fetch HLS manifest: {e_hls}")
 
     # Lưu ý: Với luồng trực tiếp không phải HLS, dùng download_ranges
     if has_range and not is_m3u8:
