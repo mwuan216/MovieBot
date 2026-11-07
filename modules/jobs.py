@@ -53,7 +53,8 @@ class DownloadJob:
                  trim_start: str = None, trim_end: str = None,
                  part_index: int = 1, total_parts: int = 1,
                  crawler_meta: dict = None, file_prefix: str = None,
-                 file_paths: list = None, created_at: float = None):
+                 file_paths: list = None, created_at: float = None,
+                 sub_url: str = None):
         self.job_id = job_id
         self.chat_id = chat_id
         self.status_msg = status_msg
@@ -68,6 +69,7 @@ class DownloadJob:
         self.part_index = part_index
         self.total_parts = total_parts
         self.crawler_meta = crawler_meta or {}
+        self.sub_url = sub_url or (stream_info.get("sub_url") if isinstance(stream_info, dict) else None) or (self.crawler_meta.get("sub_url") if isinstance(self.crawler_meta, dict) else None)
         self.created_at = created_at or time.time()
         self.download_started_at = None
         self.download_ended_at = None
@@ -354,7 +356,8 @@ async def enqueue_download_job(client: Client, message: Message, task: dict, sel
         trim_end=trim_end,
         part_index=part_index,
         total_parts=total_parts,
-        crawler_meta=task.get("crawler_meta") or selected.get("crawler_meta")
+        crawler_meta=task.get("crawler_meta") or selected.get("crawler_meta"),
+        sub_url=selected.get("sub_url") or (task.get("crawler_meta") or {}).get("sub_url")
     )
     ALL_JOBS[job_id] = job
 
@@ -488,6 +491,11 @@ async def run_pipeline_job(job: DownloadJob):
             downloaded_title = job.page_title
             job.download_ended_at = job.download_ended_at or time.time()
         else:
+            sub_url = (
+                getattr(job, "sub_url", None)
+                or (job.stream_info.get("sub_url") if isinstance(job.stream_info, dict) else None)
+                or (job.crawler_meta.get("sub_url") if isinstance(job.crawler_meta, dict) else None)
+            )
             file_paths, downloaded_title = await current_loop.run_in_executor(
                 None,
                 download_stream,
@@ -503,7 +511,8 @@ async def run_pipeline_job(job: DownloadJob):
                 cancel_cmd_str,
                 job.is_audio_only,
                 job.trim_start,
-                job.trim_end
+                job.trim_end,
+                sub_url
             )
             job.download_ended_at = time.time()
             job.file_paths = file_paths

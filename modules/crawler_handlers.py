@@ -207,6 +207,8 @@ async def queue_episodes_batch(
             "referer": referer,
             "qualities": [quality],
             "file_size": 0,
+            "sub_url": stream_info.get("sub_url"),
+            "subtitles": stream_info.get("subtitles", [])
         }
         task = {
             "title": clean_title,
@@ -220,7 +222,8 @@ async def queue_episodes_batch(
                 "ep_name": ep_name,
                 "ep_slug": ep_slug,
                 "stream_hash": stream_hash,
-                "tmdb_id": tmdb_id
+                "tmdb_id": tmdb_id,
+                "sub_url": stream_info.get("sub_url")
             }
         }
 
@@ -651,6 +654,8 @@ async def cb_download_episode(client: Client, callback_query: CallbackQuery):
             "referer": referer,
             "qualities": [quality],
             "file_size": 0,
+            "sub_url": stream_info.get("sub_url"),
+            "subtitles": stream_info.get("subtitles", [])
         }
         task = {
             "title": clean_title,
@@ -664,7 +669,8 @@ async def cb_download_episode(client: Client, callback_query: CallbackQuery):
                 "ep_name": ep_name,
                 "ep_slug": stream_info.get("ep_slug", ""),
                 "stream_hash": stream_hash,
-                "tmdb_id": tmdb_id
+                "tmdb_id": tmdb_id,
+                "sub_url": stream_info.get("sub_url")
             }
         }
 

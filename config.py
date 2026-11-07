@@ -42,6 +42,17 @@ def _find_binary(name: str) -> str:
     which_path = shutil.which(name)
     if which_path:
         return which_path
+    # 2.1 Check WinGet / LocalAppData on Windows
+    if os.name == "nt":
+        local_app_data = os.environ.get("LOCALAPPDATA", "")
+        if local_app_data:
+            winget_pkgs = os.path.join(local_app_data, "Microsoft", "WinGet", "Packages")
+            if os.path.isdir(winget_pkgs):
+                for root, dirs, files in os.walk(winget_pkgs):
+                    if f"{name}.exe" in files:
+                        p = os.path.join(root, f"{name}.exe")
+                        if os.path.isfile(p):
+                            return p
     # 3. Fallback to default
     return os.path.join(BASE_DIR, f"{name}.exe" if os.name == "nt" else name)
 

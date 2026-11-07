@@ -4,6 +4,7 @@ import time
 import json
 import glob
 import shutil
+import logging
 import subprocess
 import urllib.request
 from urllib.parse import urlparse, urljoin
@@ -11,6 +12,8 @@ import http.server
 import threading
 import yt_dlp
 import config
+
+logger = logging.getLogger("MovieBot.Downloader")
 
 
 class EphemeralManifestHandler(http.server.BaseHTTPRequestHandler):
@@ -474,6 +477,156 @@ def ensure_streamable_mp4(file_path: str, progress_callback=None) -> str:
     return file_path
 
 
+def resolve_vsmov_sub_url(stream_url: str, referer_url: str = "") -> str:
+    """
+    Trích xuất link phụ đề (.vtt) từ trang embed của VSMov nếu có luồng liên kết
+    """
+    embed_url = ""
+    if stream_url:
+        if "streamvsmov.com/video/" in stream_url:
+            embed_url = stream_url.split("?")[0]
+        elif "streamvsmov.com/stream/" in stream_url:
+            embed_url = stream_url.split("?")[0].replace("/stream/", "/video/").split("/master")[0]
+
+    if not embed_url and referer_url and "vsmov" in referer_url:
+        if "streamvsmov.com/video/" in referer_url:
+            embed_url = referer_url.split("?")[0]
+
+    if not embed_url:
+        return ""
+
+    try:
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+            "Referer": "https://vsmov.com/"
+        }
+        req = urllib.request.Request(embed_url, headers=headers)
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            html = resp.read().decode('utf-8', errors='ignore')
+
+        sub_match = re.search(r'subtitles\s*:\s*(\[[^\]]*\])', html)
+        if sub_match:
+            raw_subs = json.loads(sub_match.group(1))
+            subtitles = []
+            for s in raw_subs:
+                s_url = s.get("url", "")
+                if s_url:
+                    subtitles.append({
+                        "name": s.get("name", ""),
+                        "url": urljoin(embed_url, s_url),
+                        "code": s.get("code", "")
+                    })
+            for s in subtitles:
+                c = s.get("code", "").lower()
+                n = s.get("name", "").lower()
+                if c in ("vie", "vi", "vn") or "việt" in n or "viet" in n:
+                    return s["url"]
+            if subtitles:
+                return subtitles[0]["url"]
+    except Exception as e:
+        logger.debug(f"[VSMov] Không giải mã được sub từ embed ({e})")
+
+    return ""
+
+
+def mux_subtitle_to_mp4(file_path: str, sub_url: str, referer_url: str = "https://vsmov.com/",
+                        progress_callback=None) -> str:
+    """
+    Tải file phụ đề (.vtt) và nhúng trực tiếp (mux) vào container MP4 bằng FFmpeg (-c copy -c:s mov_text).
+    Giúp video xem trên Telegram và TMPlayer có sẵn track phụ đề tiếng Việt chuẩn softsub.
+    """
+    if not file_path or not os.path.exists(file_path) or not sub_url:
+        return file_path
+
+    ext = os.path.splitext(file_path)[1].lower()
+    if ext != ".mp4":
+        return file_path
+
+    base_dir = os.path.dirname(file_path)
+    base_name = os.path.splitext(os.path.basename(file_path))[0]
+    sub_path = os.path.join(base_dir, f"{base_name}_sub.vtt")
+    output_mp4 = os.path.join(base_dir, f"{base_name}_muxed.mp4")
+
+    # 1. Tải file phụ đề .vtt
+    try:
+        if progress_callback:
+            progress_callback("💬 <b>Đang tải phụ đề tiếng Việt (.vtt)...</b>")
+
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+            "Referer": referer_url or "https://vsmov.com/"
+        }
+        req = urllib.request.Request(sub_url, headers=headers)
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            content = resp.read()
+
+        if not content or len(content) < 10:
+            logger.warning(f"[MuxSubtitle] Nội dung phụ đề rỗng hoặc quá ngắn từ {sub_url}")
+            return file_path
+
+        with open(sub_path, "wb") as f:
+            f.write(content)
+    except Exception as e:
+        logger.warning(f"[MuxSubtitle] Không tải được file phụ đề từ {sub_url}: {e}")
+        if os.path.exists(sub_path):
+            try:
+                os.remove(sub_path)
+            except Exception:
+                pass
+        return file_path
+
+    # 2. Ghép phụ đề vào MP4 bằng FFmpeg (-c:v copy -c:a copy -c:s mov_text)
+    try:
+        if progress_callback:
+            progress_callback("🎬 <b>Đang tích hợp phụ đề tiếng Việt vào video (FFmpeg Mux)...</b>")
+
+        cmd = [
+            config.FFMPEG_PATH, "-y",
+            "-i", file_path,
+            "-i", sub_path,
+            "-map", "0:v",
+            "-map", "0:a?",
+            "-map", "1:s:0",
+            "-c:v", "copy",
+            "-c:a", "copy",
+            "-c:s", "mov_text",
+            "-metadata:s:s:0", "language=vie",
+            "-metadata:s:s:0", "title=Tiếng Việt",
+            "-disposition:s:0", "default",
+            "-movflags", "+faststart",
+            output_mp4
+        ]
+        res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=300)
+        if res.returncode == 0 and os.path.exists(output_mp4) and os.path.getsize(output_mp4) > 1024:
+            try:
+                os.replace(output_mp4, file_path)
+            except Exception:
+                try:
+                    os.remove(file_path)
+                    os.rename(output_mp4, file_path)
+                except Exception:
+                    file_path = output_mp4
+            logger.info(f"[MuxSubtitle] Nhúng phụ đề tiếng Việt thành công vào {file_path}")
+        else:
+            stderr = res.stderr.decode('utf-8', errors='ignore') if res.stderr else ""
+            logger.warning(f"[MuxSubtitle] FFmpeg mux thất bại (code {res.returncode}): {stderr[:200]}")
+    except Exception as e:
+        logger.warning(f"[MuxSubtitle] Lỗi trong quá trình mux phụ đề: {e}")
+    finally:
+        if os.path.exists(sub_path):
+            try:
+                os.remove(sub_path)
+            except Exception:
+                pass
+        if os.path.exists(output_mp4) and output_mp4 != file_path:
+            try:
+                os.remove(output_mp4)
+            except Exception:
+                pass
+
+    return file_path
+
+
 def split_video_into_parts(file_path: str, output_dir: str = config.DOWNLOAD_DIR) -> list:
     """
     Chia nhỏ video nếu vượt quá 1.95GB (giới hạn an toàn Telegram).
@@ -743,7 +896,8 @@ def download_stream(stream_url: str, referer_url: str, origin_url: str = "", coo
                     cancel_cmd: str = "/stop",
                     is_audio_only: bool = False,
                     trim_start: str = None,
-                    trim_end: str = None):
+                    trim_end: str = None,
+                    sub_url: str = None):
     """
     Thực hiện tải luồng video bằng yt-dlp với cấu hình tăng tốc Aria2c, tự động nạp cookies,
     cơ chế tự động resume khi đứt mạng, hỗ trợ tách MP3 và cắt đoạn video.
@@ -1086,6 +1240,14 @@ def download_stream(stream_url: str, referer_url: str, origin_url: str = "", coo
 
             # Đảm bảo file đầu ra đạt chuẩn MP4 (H.264/AAC với faststart) để Telegram stream mượt mà
             merged_file = ensure_streamable_mp4(merged_file, progress_callback)
+
+            # Tự động trích xuất phụ đề VSMov nếu chưa có sẵn từ caller
+            if not sub_url and not is_audio_only:
+                sub_url = resolve_vsmov_sub_url(original_stream_url, referer_url)
+
+            # Nếu có phụ đề rời (nguồn VSMov), tự động tải và mux vào container MP4 trước khi upload
+            if sub_url and merged_file and os.path.exists(merged_file) and merged_file.lower().endswith(".mp4"):
+                merged_file = mux_subtitle_to_mp4(merged_file, sub_url, referer_url=referer_url, progress_callback=progress_callback)
     finally:
         if manifest_server:
             try:
