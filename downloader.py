@@ -11,6 +11,11 @@ from urllib.parse import urlparse, urljoin
 import http.server
 import threading
 import yt_dlp
+try:
+    from yt_dlp.networking.impersonate import ImpersonateTarget
+    HAS_YTDLP_IMPERSONATE = True
+except Exception:
+    HAS_YTDLP_IMPERSONATE = False
 import config
 
 logger = logging.getLogger("MovieBot.Downloader")
@@ -908,12 +913,22 @@ def download_stream(stream_url: str, referer_url: str, origin_url: str = "", coo
     parsed_stream = urlparse(stream_url)
     cdn_origin = f"{parsed_stream.scheme}://{parsed_stream.netloc}"
 
+    # Tu dong dat Referer va Origin cho Surrit / Sixst / MissAV CDN de tranh loi 403 / NoSuchKey
+    effective_referer = referer_url if referer_url else f"{cdn_origin}/"
+    effective_origin = origin_url if origin_url else cdn_origin
+    netloc_lower = (parsed_stream.netloc or "").lower()
+    if any(k in netloc_lower for k in ["surrit", "sixst"]) or "missav" in stream_url.lower():
+        if not referer_url or "surrit" in referer_url.lower() or "sixst" in referer_url.lower():
+            effective_referer = "https://missav.ai/"
+        if not origin_url or "surrit" in origin_url.lower() or "sixst" in origin_url.lower():
+            effective_origin = "https://missav.ai"
+
     headers = {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36',
         'Accept': '*/*',
         'Accept-Language': 'vi,en-US;q=0.9,en;q=0.8',
-        'Referer': referer_url if referer_url else f"{cdn_origin}/",
-        'Origin': origin_url if origin_url else cdn_origin,
+        'Referer': effective_referer,
+        'Origin': effective_origin,
     }
     if cookie_str:
         headers['Cookie'] = cookie_str
@@ -1041,6 +1056,13 @@ def download_stream(stream_url: str, referer_url: str, origin_url: str = "", coo
         } if not is_audio_only else {},
         'progress_hooks': [ytdl_hook],
     }
+
+    if HAS_YTDLP_IMPERSONATE:
+        try:
+            ydl_opts['impersonate'] = ImpersonateTarget.from_str('chrome')
+            ydl_opts['extractor_args'] = {'generic': {'impersonate': ['chrome']}}
+        except Exception as e_imp:
+            logger.debug(f"[Downloader] Khong the nap yt-dlp impersonate: {e_imp}")
 
     is_m3u8 = ".m3u8" in stream_url.lower()
 
