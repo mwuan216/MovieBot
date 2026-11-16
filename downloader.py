@@ -963,9 +963,18 @@ def download_stream(stream_url: str, referer_url: str, origin_url: str = "", coo
         "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1"
     )
 
+    is_facebook = any(k in netloc_lower or k in stream_url_lower for k in ["facebook.com", "fb.watch", "fb.com"])
+    is_social_platform = is_facebook or any(k in netloc_lower or k in stream_url_lower for k in [
+        "youtube.com", "youtu.be",
+        "tiktok.com", "douyin.com",
+        "instagram.com", "threads.net",
+        "twitter.com", "x.com",
+        "reddit.com", "bilibili.com"
+    ])
+
     headers = {
         'User-Agent': IOS_SAFARI_UA if is_helvid else 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36',
-        'Accept': '*/*',
+        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
         'Accept-Language': 'vi,en-US;q=0.9,en;q=0.8',
         'Referer': effective_referer,
         'Origin': effective_origin,
@@ -1084,7 +1093,6 @@ def download_stream(stream_url: str, referer_url: str, origin_url: str = "", coo
         'outtmpl': out_tmpl,
         'format': format_selector,
         'merge_output_format': 'mp4' if not is_audio_only else None,
-        'http_headers': headers,
         'hls_prefer_native': True,
         'ffmpeg_location': config.FFMPEG_PATH,
         'concurrent_fragment_downloads': 12,
@@ -1102,12 +1110,19 @@ def download_stream(stream_url: str, referer_url: str, origin_url: str = "", coo
         'progress_hooks': [ytdl_hook],
     }
 
-    if HAS_YTDLP_IMPERSONATE and not is_helvid:
-        try:
-            ydl_opts['impersonate'] = ImpersonateTarget.from_str('chrome')
-            ydl_opts['extractor_args'] = {'generic': {'impersonate': ['chrome']}}
-        except Exception as e_imp:
-            logger.debug(f"[Downloader] Khong the nap yt-dlp impersonate: {e_imp}")
+    # Đối với các nền tảng mạng xã hội (Facebook, YouTube, TikTok, Instagram...),
+    # yt-dlp extractor có bộ header và User-Agent chuyên dụng riêng.
+    # Không ghi đè http_headers / impersonate Chrome lên extractor để tránh lỗi "Cannot parse data".
+    if not is_social_platform:
+        ydl_opts['http_headers'] = headers
+        if HAS_YTDLP_IMPERSONATE and not is_helvid:
+            try:
+                ydl_opts['impersonate'] = ImpersonateTarget.from_str('chrome')
+                ydl_opts['extractor_args'] = {'generic': {'impersonate': ['chrome']}}
+            except Exception as e_imp:
+                logger.debug(f"[Downloader] Khong the nap yt-dlp impersonate: {e_imp}")
+    elif cookie_str:
+        ydl_opts['http_headers'] = {'Cookie': cookie_str}
 
     is_m3u8 = ".m3u8" in stream_url_lower or is_helvid or "/hls/" in stream_url_lower
 
@@ -1238,6 +1253,16 @@ def download_stream(stream_url: str, referer_url: str, origin_url: str = "", coo
             ydl_opts.pop('external_downloader_args', None)
             if os.path.exists(aria2_path) and not is_m3u8 and not is_audio_only:
                 ydl_opts['external_downloader'] = {'default': aria2_path}
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                info = ydl.extract_info(stream_url, download=True)
+                title = info.get('title', output_name)
+                merged_file = ydl.prepare_filename(info)
+        elif "cannot parse data" in err_msg.lower() or "facebook" in err_msg.lower():
+            if progress_callback:
+                progress_callback("🔄 <i>Đang thử lại với cấu hình trích xuất dự phòng cho Facebook...</i>")
+            ydl_opts.pop('http_headers', None)
+            ydl_opts.pop('impersonate', None)
+            ydl_opts.pop('extractor_args', None)
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 info = ydl.extract_info(stream_url, download=True)
                 title = info.get('title', output_name)
