@@ -66,10 +66,18 @@ class MovieApiServer:
         self.app.router.add_get("/api/movies/{id}/thumbnail", self.get_thumbnail)
         self.app.router.add_get("/api/stats", self.get_stats)
         # External Movie API Endpoints (KKPhim)
+        self.app.router.add_get("/api/external/home", self.get_external_home)
+        self.app.router.add_get("/api/external/filter", self.filter_external)
         self.app.router.add_get("/api/external/latest", self.get_external_latest)
         self.app.router.add_get("/api/external/search", self.search_external)
         self.app.router.add_get("/api/external/movie/{slug}", self.get_external_movie)
         self.app.router.add_post("/api/external/download", self.download_external)
+        # Watchlist & Watch History
+        self.app.router.add_get("/api/watchlist", self.get_watchlist_api)
+        self.app.router.add_post("/api/watchlist/toggle", self.toggle_watchlist_api)
+        self.app.router.add_get("/api/history", self.get_history_api)
+        self.app.router.add_post("/api/history", self.add_history_api)
+        self.app.router.add_delete("/api/history", self.clear_history_api)
         self.app.router.add_post("/api/pull", self.pull_stream_api)
         self.app.router.add_post("/api/restart", self.restart_api)
         self.app.router.add_get("/api/restart", self.restart_api)
@@ -79,6 +87,96 @@ class MovieApiServer:
         if os.path.isfile(WEB_INDEX_PATH):
             return web.FileResponse(WEB_INDEX_PATH)
         return web.Response(status=404, text="MovieBot Web UI not found.")
+
+    async def get_external_home(self, request: web.Request):
+        """Trang chủ Khám phá KKPhim: tải song song nhiều dải phim theo danh mục & thể loại"""
+        sections_cfg = [
+            ("latest", "🔥 Mới Cập Nhật", {}),
+            ("phim-bo", "📺 Phim Bộ Hot", {"category": "phim-bo"}),
+            ("phim-le", "🎞 Phim Lẻ Tuyển Chọn", {"category": "phim-le"}),
+            ("hoat-hinh", "✨ Hoạt Hình & Anime", {"category": "hoat-hinh"}),
+            ("hanh-dong", "⚔️ Hành Động & Phiêu Lưu", {"genre": "hanh-dong"}),
+            ("tinh-cam", "💕 Tình Cảm & Tâm Lý", {"genre": "tinh-cam"}),
+        ]
+
+        async def _load_sec(key, title, kw):
+            try:
+                if not kw:
+                    items = await crawler.get_latest_movies(page=1)
+                else:
+                    res = await crawler.filter_movies(page=1, limit=14, **kw)
+                    items = res.get("items", [])
+                return {"key": key, "title": title, "filter": kw, "items": items[:14]}
+            except Exception:
+                return {"key": key, "title": title, "filter": kw, "items": []}
+
+        sections = await asyncio.gather(*[_load_sec(k, t, kw) for k, t, kw in sections_cfg])
+        response = web.json_response({"sections": sections})
+        await handle_cors(request, response)
+        return response
+
+    async def filter_external(self, request: web.Request):
+        page = int(request.query.get("page", 1))
+        limit = int(request.query.get("limit", 24))
+        category = request.query.get("category") or None
+        genre = request.query.get("genre") or None
+        country = request.query.get("country") or None
+        year = request.query.get("year") or None
+        keyword = request.query.get("keyword") or request.query.get("q") or None
+        data = await crawler.filter_movies(
+            category=category,
+            country=country,
+            year=year,
+            genre=genre,
+            keyword=keyword,
+            page=page,
+            limit=limit,
+        )
+        response = web.json_response(data)
+        await handle_cors(request, response)
+        return response
+
+    async def get_watchlist_api(self, request: web.Request):
+        items = db.get_watchlist(limit=200)
+        response = web.json_response({"items": items})
+        await handle_cors(request, response)
+        return response
+
+    async def toggle_watchlist_api(self, request: web.Request):
+        try:
+            body = await request.json()
+            added = db.toggle_watchlist(body)
+            response = web.json_response({"success": True, "added": added, "items": db.get_watchlist(limit=200)})
+            await handle_cors(request, response)
+            return response
+        except Exception as e:
+            response = web.json_response({"success": False, "error": str(e)}, status=400)
+            await handle_cors(request, response)
+            return response
+
+    async def get_history_api(self, request: web.Request):
+        items = db.get_watch_history(limit=200)
+        response = web.json_response({"items": items})
+        await handle_cors(request, response)
+        return response
+
+    async def add_history_api(self, request: web.Request):
+        try:
+            body = await request.json()
+            db.add_watch_history(body)
+            response = web.json_response({"success": True})
+            await handle_cors(request, response)
+            return response
+        except Exception as e:
+            response = web.json_response({"success": False, "error": str(e)}, status=400)
+            await handle_cors(request, response)
+            return response
+
+    async def clear_history_api(self, request: web.Request):
+        db.clear_watch_history()
+        response = web.json_response({"success": True})
+        await handle_cors(request, response)
+        return response
 
     async def get_external_latest(self, request: web.Request):
         page = int(request.query.get("page", 1))

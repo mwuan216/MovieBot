@@ -3,12 +3,13 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>MovieBot Vault — Kho Phim Telegram</title>
+  <title>MovieBot Vault — Xem Phim Trực Tuyến</title>
+  <script src="https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js"></script>
   <style>
     :root {
-      --bg: #090b10;
-      --surface: #121620;
-      --surface-2: #191f2e;
+      --bg: #080a0f;
+      --surface: #11151f;
+      --surface-2: #181e2c;
       --surface-3: #222a3d;
       --border: rgba(255, 255, 255, 0.08);
       --border-strong: rgba(255, 255, 255, 0.16);
@@ -17,62 +18,62 @@
       --accent: #f97316;
       --accent-soft: rgba(249, 115, 22, 0.14);
       --accent-hover: #ea580c;
-      --green: #22c55e;
-      --blue: #38bdf8;
+      --rose: #f43f5e;
       --radius: 14px;
-      --shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+      --shadow: 0 14px 36px rgba(0, 0, 0, 0.5);
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
       background:
-        radial-gradient(circle at 12% -10%, rgba(249, 115, 22, 0.12), transparent 36%),
-        radial-gradient(circle at 88% 0%, rgba(56, 189, 248, 0.08), transparent 32%),
+        radial-gradient(circle at 10% -5%, rgba(249, 115, 22, 0.12), transparent 34%),
+        radial-gradient(circle at 90% 5%, rgba(56, 189, 248, 0.08), transparent 30%),
         var(--bg);
       color: var(--text);
       min-height: 100vh;
-      line-height: 1.5;
+      line-height: 1.45;
     }
 
     /* Header */
     header {
       position: sticky;
       top: 0;
-      z-index: 40;
-      background: rgba(9, 11, 16, 0.86);
+      z-index: 50;
+      background: rgba(8, 10, 15, 0.88);
       backdrop-filter: blur(16px);
       border-bottom: 1px solid var(--border);
     }
     .nav-wrap {
-      max-width: 1400px;
+      max-width: 1440px;
       margin: 0 auto;
-      padding: 12px 20px;
+      padding: 10px 18px;
       display: flex;
       flex-wrap: wrap;
       align-items: center;
-      gap: 14px;
+      gap: 12px;
       justify-content: space-between;
     }
     .brand {
       display: flex;
       align-items: center;
-      gap: 11px;
-      font-weight: 700;
-      font-size: 1.15rem;
+      gap: 10px;
+      font-weight: 800;
+      font-size: 1.1rem;
       letter-spacing: -0.02em;
+      cursor: pointer;
     }
     .brand-badge {
-      width: 36px;
-      height: 36px;
-      border-radius: 11px;
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
       background: linear-gradient(135deg, var(--accent), #ef4444);
       display: grid;
       place-items: center;
-      font-size: 1.1rem;
-      box-shadow: 0 4px 16px rgba(249, 115, 22, 0.35);
+      font-size: 1.05rem;
+      box-shadow: 0 4px 14px rgba(249, 115, 22, 0.35);
     }
     .brand-sub {
-      font-size: 0.72rem;
+      font-size: 0.7rem;
       font-weight: 500;
       color: var(--muted);
       display: block;
@@ -85,17 +86,20 @@
       padding: 4px;
       border-radius: 11px;
       border: 1px solid var(--border);
+      overflow-x: auto;
+      max-width: 100%;
     }
     .tab-btn {
       border: none;
       background: transparent;
       color: var(--muted);
-      padding: 7px 15px;
+      padding: 7px 13px;
       border-radius: 8px;
-      font-size: 0.88rem;
+      font-size: 0.84rem;
       font-weight: 600;
       cursor: pointer;
-      transition: 0.18s ease;
+      white-space: nowrap;
+      transition: 0.16s ease;
     }
     .tab-btn:hover { color: var(--text); }
     .tab-btn.active {
@@ -109,9 +113,8 @@
       align-items: center;
       gap: 8px;
       flex: 1;
-      max-width: 440px;
-      min-width: 240px;
-      position: relative;
+      max-width: 420px;
+      min-width: 220px;
     }
     .search-input-wrap {
       position: relative;
@@ -121,9 +124,9 @@
     }
     .search-icon {
       position: absolute;
-      left: 12px;
+      left: 11px;
       color: var(--muted);
-      font-size: 0.9rem;
+      font-size: 0.88rem;
       pointer-events: none;
     }
     .search-bar input {
@@ -131,11 +134,10 @@
       background: var(--surface);
       border: 1px solid var(--border);
       color: var(--text);
-      padding: 9px 34px 9px 34px;
+      padding: 8px 32px;
       border-radius: 10px;
       outline: none;
-      font-size: 0.9rem;
-      transition: border-color 0.18s;
+      font-size: 0.88rem;
     }
     .search-bar input:focus { border-color: var(--accent); }
     .clear-search {
@@ -145,7 +147,7 @@
       border: none;
       color: var(--muted);
       cursor: pointer;
-      font-size: 0.95rem;
+      font-size: 0.9rem;
       padding: 4px;
       display: none;
     }
@@ -157,10 +159,10 @@
       color: var(--text);
       padding: 8px 13px;
       border-radius: 10px;
-      font-size: 0.86rem;
+      font-size: 0.84rem;
       font-weight: 600;
       cursor: pointer;
-      transition: 0.18s ease;
+      transition: 0.16s ease;
       display: inline-flex;
       align-items: center;
       gap: 6px;
@@ -174,76 +176,164 @@
       color: #fff;
     }
     .btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+    .btn-danger {
+      background: rgba(244, 63, 94, 0.14);
+      border-color: rgba(244, 63, 94, 0.35);
+      color: #fda4af;
+    }
     .btn:disabled { opacity: 0.55; cursor: not-allowed; }
 
-    /* Main */
     main {
-      max-width: 1400px;
+      max-width: 1440px;
       margin: 0 auto;
-      padding: 18px 20px 40px;
+      padding: 16px 18px 48px;
     }
 
-    /* Topics Bar */
-    .topics-bar {
+    /* Hero Spotlight */
+    .hero {
+      position: relative;
+      border-radius: 18px;
+      overflow: hidden;
+      min-height: 290px;
+      margin-bottom: 18px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      display: flex;
+      align-items: flex-end;
+      box-shadow: var(--shadow);
+    }
+    .hero-bg {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      filter: brightness(0.48) saturate(1.1);
+    }
+    .hero-grad {
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(90deg, rgba(8, 10, 15, 0.94) 0%, rgba(8, 10, 15, 0.72) 55%, rgba(8, 10, 15, 0.25) 100%),
+                  linear-gradient(0deg, rgba(8, 10, 15, 0.96) 0%, transparent 65%);
+    }
+    .hero-content {
+      position: relative;
+      z-index: 2;
+      padding: 24px;
+      max-width: 680px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .hero-badges {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+      font-size: 0.76rem;
+    }
+    .pill {
+      background: rgba(255, 255, 255, 0.12);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-weight: 600;
+      color: #f1f5f9;
+    }
+    .pill-accent {
+      background: rgba(249, 115, 22, 0.25);
+      border-color: rgba(249, 115, 22, 0.55);
+      color: #fdba74;
+    }
+    .hero-title {
+      font-size: clamp(1.35rem, 3vw, 2rem);
+      font-weight: 800;
+      line-height: 1.2;
+    }
+    .hero-sub {
+      color: #cbd5e1;
+      font-size: 0.9rem;
+    }
+    .hero-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 4px;
+    }
+
+    /* Quick Chips Bar */
+    .chips-bar {
       display: flex;
       align-items: center;
       gap: 8px;
       overflow-x: auto;
-      padding: 4px 2px 14px;
+      padding: 4px 2px 12px;
       scrollbar-width: thin;
       scrollbar-color: var(--surface-3) transparent;
     }
-    .topic-chip {
+    .chip {
       border: 1px solid var(--border);
       background: var(--surface);
       color: var(--muted);
       padding: 7px 13px;
       border-radius: 999px;
-      font-size: 0.84rem;
+      font-size: 0.82rem;
       font-weight: 600;
       cursor: pointer;
       white-space: nowrap;
       display: inline-flex;
       align-items: center;
-      gap: 7px;
-      transition: 0.18s ease;
+      gap: 6px;
+      transition: 0.16s ease;
     }
-    .topic-chip:hover {
-      color: var(--text);
-      border-color: var(--border-strong);
-    }
-    .topic-chip.active {
+    .chip:hover { color: var(--text); border-color: var(--border-strong); }
+    .chip.active {
       background: var(--accent-soft);
       color: #fdba74;
       border-color: rgba(249, 115, 22, 0.55);
     }
-    .topic-count {
-      font-size: 0.74rem;
+    .chip-count {
+      font-size: 0.72rem;
       background: rgba(255, 255, 255, 0.08);
       padding: 1px 7px;
       border-radius: 999px;
       color: var(--text);
     }
 
-    /* Toolbar & Stats */
+    /* Filter & Toolbar */
     .toolbar {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 12px;
+      gap: 10px;
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: var(--radius);
-      padding: 12px 16px;
+      padding: 11px 14px;
       margin-bottom: 18px;
+    }
+    .filter-group {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+    select {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 7px 11px;
+      border-radius: 9px;
+      font-size: 0.84rem;
+      outline: none;
+      cursor: pointer;
     }
     .stats-items {
       display: flex;
       flex-wrap: wrap;
-      gap: 14px;
+      gap: 12px;
       align-items: center;
-      font-size: 0.86rem;
+      font-size: 0.84rem;
       color: var(--muted);
     }
     .stat-pill strong { color: var(--text); }
@@ -256,30 +346,14 @@
       border: 1px solid rgba(56, 189, 248, 0.35);
       padding: 3px 10px;
       border-radius: 999px;
-      font-size: 0.8rem;
-      cursor: pointer;
-    }
-    .controls-row {
-      display: flex;
-      gap: 8px;
-      align-items: center;
-      flex-wrap: wrap;
-    }
-    select {
-      background: var(--surface-2);
-      border: 1px solid var(--border);
-      color: var(--text);
-      padding: 8px 12px;
-      border-radius: 10px;
-      font-size: 0.86rem;
-      outline: none;
+      font-size: 0.78rem;
       cursor: pointer;
     }
     .view-toggle {
       display: flex;
       background: var(--surface-2);
       border: 1px solid var(--border);
-      border-radius: 10px;
+      border-radius: 9px;
       padding: 3px;
       gap: 2px;
     }
@@ -288,23 +362,71 @@
       background: transparent;
       color: var(--muted);
       padding: 5px 10px;
-      border-radius: 7px;
-      font-size: 0.84rem;
+      border-radius: 6px;
+      font-size: 0.82rem;
       font-weight: 600;
       cursor: pointer;
-      transition: 0.15s;
     }
     .view-btn.active {
       background: var(--surface-3);
       color: var(--text);
     }
 
-    /* Grid View */
-    .grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(235px, 1fr));
-      gap: 16px;
+    /* Section Carousels */
+    .section-block {
+      margin-bottom: 26px;
     }
+    .section-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 12px;
+    }
+    .section-title {
+      font-size: 1.06rem;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .section-more {
+      font-size: 0.83rem;
+      color: var(--accent);
+      background: transparent;
+      border: none;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .carousel {
+      display: grid;
+      grid-auto-flow: column;
+      grid-auto-columns: minmax(145px, 185px);
+      gap: 12px;
+      overflow-x: auto;
+      padding-bottom: 8px;
+      scrollbar-width: thin;
+      scrollbar-color: var(--surface-3) transparent;
+    }
+
+    /* Poster Grid (KKPhim / Watchlist / History) */
+    .poster-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+      gap: 14px;
+    }
+    @media (min-width: 768px) {
+      .poster-grid {
+        grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+      }
+    }
+
+    /* Telegram Grid (16:9 thumbs) */
+    .vault-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+      gap: 15px;
+    }
+
     .card {
       background: var(--surface);
       border: 1px solid var(--border);
@@ -314,11 +436,20 @@
       transition: transform 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
       display: flex;
       flex-direction: column;
+      position: relative;
     }
     .card:hover {
       transform: translateY(-3px);
       border-color: rgba(249, 115, 22, 0.55);
       box-shadow: var(--shadow);
+    }
+    .poster-wrap {
+      position: relative;
+      aspect-ratio: 2 / 3;
+      background: linear-gradient(135deg, #161b26, #0d1018);
+      overflow: hidden;
+      display: grid;
+      place-items: center;
     }
     .thumb-wrap {
       position: relative;
@@ -328,100 +459,104 @@
       display: grid;
       place-items: center;
     }
-    .thumb-wrap img {
+    .poster-wrap img, .thumb-wrap img {
       width: 100%;
       height: 100%;
       object-fit: cover;
       display: block;
-      transition: transform 0.3s ease;
+      transition: transform 0.28s ease;
     }
-    .card:hover .thumb-wrap img { transform: scale(1.03); }
+    .card:hover img { transform: scale(1.04); }
     .thumb-fallback {
       color: var(--muted);
       font-size: 2rem;
       opacity: 0.45;
     }
-    .play-overlay {
+    .fav-btn {
       position: absolute;
-      inset: 0;
-      background: rgba(0, 0, 0, 0.35);
+      top: 7px;
+      right: 7px;
+      z-index: 4;
+      width: 30px;
+      height: 30px;
+      border-radius: 50%;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      background: rgba(10, 12, 18, 0.72);
+      color: #cbd5e1;
       display: grid;
       place-items: center;
-      opacity: 0;
-      transition: opacity 0.2s;
+      font-size: 0.85rem;
+      cursor: pointer;
+      backdrop-filter: blur(4px);
     }
-    .card:hover .play-overlay { opacity: 1; }
-    .play-circle {
-      width: 44px;
-      height: 44px;
-      border-radius: 50%;
+    .fav-btn.saved {
+      color: #fb7185;
+      border-color: rgba(244, 63, 94, 0.55);
+      background: rgba(244, 63, 94, 0.22);
+    }
+    .badge-tl {
+      position: absolute;
+      left: 7px;
+      top: 7px;
       background: rgba(249, 115, 22, 0.92);
       color: #fff;
-      display: grid;
-      place-items: center;
-      font-size: 1.05rem;
-      box-shadow: 0 4px 18px rgba(0, 0, 0, 0.5);
+      font-size: 0.68rem;
+      font-weight: 700;
+      padding: 2px 6px;
+      border-radius: 6px;
     }
-    .badge-duration {
+    .badge-br {
       position: absolute;
-      right: 8px;
-      bottom: 8px;
+      right: 7px;
+      bottom: 7px;
       background: rgba(0, 0, 0, 0.8);
       color: #fff;
-      font-size: 0.74rem;
-      font-weight: 600;
-      padding: 2px 7px;
-      border-radius: 6px;
-    }
-    .badge-res {
-      position: absolute;
-      left: 8px;
-      top: 8px;
-      background: rgba(249, 115, 22, 0.92);
-      color: #fff;
       font-size: 0.7rem;
-      font-weight: 700;
-      padding: 2px 7px;
+      font-weight: 600;
+      padding: 2px 6px;
       border-radius: 6px;
     }
-    .badge-topic {
+    .badge-bl {
       position: absolute;
-      right: 8px;
-      top: 8px;
-      background: rgba(15, 23, 42, 0.82);
+      left: 7px;
+      bottom: 7px;
+      background: rgba(15, 23, 42, 0.84);
       border: 1px solid rgba(255, 255, 255, 0.14);
       color: #e2e8f0;
-      font-size: 0.69rem;
+      font-size: 0.68rem;
       font-weight: 600;
-      padding: 2px 7px;
+      padding: 2px 6px;
       border-radius: 6px;
-      max-width: 56%;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
     }
     .card-body {
-      padding: 12px 13px;
+      padding: 10px 11px;
       display: flex;
       flex-direction: column;
-      gap: 7px;
+      gap: 5px;
       flex: 1;
     }
     .card-title {
-      font-size: 0.93rem;
+      font-size: 0.88rem;
       font-weight: 600;
       display: -webkit-box;
       -webkit-line-clamp: 2;
       -webkit-box-orient: vertical;
       overflow: hidden;
     }
+    .card-sub {
+      font-size: 0.75rem;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
     .card-meta {
       margin-top: auto;
-      font-size: 0.77rem;
+      font-size: 0.74rem;
       color: var(--muted);
       display: flex;
       justify-content: space-between;
-      gap: 8px;
+      gap: 6px;
     }
     .tags {
       display: flex;
@@ -429,18 +564,15 @@
       gap: 4px;
     }
     .tag {
-      font-size: 0.71rem;
+      font-size: 0.69rem;
       background: var(--surface-2);
       color: #cbd5e1;
-      padding: 2px 7px;
+      padding: 2px 6px;
       border-radius: 999px;
       border: 1px solid var(--border);
       cursor: pointer;
     }
-    .tag:hover {
-      border-color: var(--accent);
-      color: #fdba74;
-    }
+    .tag:hover { border-color: var(--accent); color: #fdba74; }
 
     /* List View */
     .list-view {
@@ -452,13 +584,16 @@
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: 12px;
-      padding: 10px 14px;
+      padding: 10px 12px;
       display: grid;
-      grid-template-columns: 140px 1fr auto;
-      gap: 14px;
+      grid-template-columns: 124px 1fr auto;
+      gap: 12px;
       align-items: center;
       cursor: pointer;
       transition: border-color 0.16s, background 0.16s;
+    }
+    .list-row.poster-row {
+      grid-template-columns: 68px 1fr auto;
     }
     .list-row:hover {
       border-color: rgba(249, 115, 22, 0.5);
@@ -466,7 +601,7 @@
     }
     .list-thumb {
       position: relative;
-      width: 140px;
+      width: 124px;
       aspect-ratio: 16 / 9;
       border-radius: 8px;
       overflow: hidden;
@@ -474,20 +609,20 @@
       display: grid;
       place-items: center;
     }
-    .list-thumb img {
-      width: 100%;
-      height: 100%;
-      object-fit: cover;
+    .list-thumb.poster {
+      width: 68px;
+      aspect-ratio: 2 / 3;
     }
+    .list-thumb img { width: 100%; height: 100%; object-fit: cover; }
     .list-main {
       min-width: 0;
       display: flex;
       flex-direction: column;
-      gap: 6px;
+      gap: 5px;
     }
     .list-title {
       font-weight: 600;
-      font-size: 0.96rem;
+      font-size: 0.94rem;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -495,32 +630,25 @@
     .list-sub {
       display: flex;
       flex-wrap: wrap;
-      gap: 10px;
-      font-size: 0.8rem;
+      gap: 8px;
+      font-size: 0.78rem;
       color: var(--muted);
       align-items: center;
     }
-    .list-actions {
-      display: flex;
-      gap: 8px;
-      align-items: center;
-    }
-
-    @media (max-width: 720px) {
-      .list-row {
-        grid-template-columns: 104px 1fr;
-      }
-      .list-thumb { width: 104px; }
+    @media (max-width: 680px) {
+      .list-row { grid-template-columns: 96px 1fr; }
+      .list-row.poster-row { grid-template-columns: 58px 1fr; }
+      .list-thumb { width: 96px; }
+      .list-thumb.poster { width: 58px; }
       .list-actions { display: none; }
     }
 
-    /* Skeleton */
     .skeleton {
       background: linear-gradient(90deg, var(--surface) 25%, var(--surface-2) 50%, var(--surface) 75%);
       background-size: 200% 100%;
       animation: shimmer 1.2s infinite;
       border-radius: var(--radius);
-      height: 230px;
+      height: 240px;
     }
     @keyframes shimmer {
       0% { background-position: 200% 0; }
@@ -528,7 +656,7 @@
     }
 
     .pagination {
-      margin-top: 24px;
+      margin-top: 22px;
       display: flex;
       justify-content: center;
       align-items: center;
@@ -536,7 +664,7 @@
     }
     .empty {
       text-align: center;
-      padding: 60px 20px;
+      padding: 50px 20px;
       color: var(--muted);
       background: var(--surface);
       border: 1px dashed var(--border);
@@ -547,36 +675,36 @@
     .modal-backdrop {
       position: fixed;
       inset: 0;
-      background: rgba(0, 0, 0, 0.84);
+      background: rgba(0, 0, 0, 0.86);
       backdrop-filter: blur(8px);
       z-index: 100;
       display: none;
       align-items: center;
       justify-content: center;
-      padding: 16px;
+      padding: 12px;
     }
     .modal-backdrop.open { display: flex; }
     .modal {
       width: 100%;
-      max-width: 1020px;
+      max-width: 1040px;
       background: var(--surface);
       border: 1px solid var(--border-strong);
       border-radius: 16px;
       overflow: hidden;
-      max-height: 92vh;
+      max-height: 94vh;
       display: flex;
       flex-direction: column;
       box-shadow: var(--shadow);
     }
     .modal-header {
-      padding: 14px 18px;
+      padding: 12px 16px;
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 12px;
       border-bottom: 1px solid var(--border);
     }
-    .modal-title { font-weight: 700; font-size: 1rem; }
+    .modal-title { font-weight: 700; font-size: 0.98rem; }
     .modal-close {
       background: var(--surface-2);
       border: 1px solid var(--border);
@@ -588,39 +716,83 @@
       font-size: 1rem;
     }
     .modal-body {
-      padding: 16px 18px;
+      padding: 16px;
       overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
     }
-    video {
+    video, iframe.embed-player {
       width: 100%;
-      max-height: 62vh;
+      aspect-ratio: 16 / 9;
+      max-height: 60vh;
       background: #000;
       border-radius: 10px;
+      border: none;
       outline: none;
     }
-    .player-meta-bar {
-      display: flex;
-      flex-wrap: wrap;
-      justify-content: space-between;
-      align-items: center;
-      gap: 10px;
-      margin-top: 12px;
+    .detail-hero {
+      display: grid;
+      grid-template-columns: 120px 1fr;
+      gap: 14px;
+      align-items: start;
     }
+    .detail-poster {
+      width: 120px;
+      aspect-ratio: 2 / 3;
+      border-radius: 10px;
+      object-fit: cover;
+      background: var(--surface-2);
+    }
+    @media (max-width: 560px) {
+      .detail-hero { grid-template-columns: 90px 1fr; }
+      .detail-poster { width: 90px; }
+    }
+    .ep-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(115px, 1fr));
+      gap: 8px;
+    }
+    .ep-item {
+      display: flex;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      border-radius: 9px;
+      overflow: hidden;
+    }
+    .ep-item.playing {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+    }
+    .ep-play-btn {
+      flex: 1;
+      border: none;
+      background: transparent;
+      color: var(--text);
+      padding: 8px 8px;
+      font-size: 0.82rem;
+      font-weight: 600;
+      cursor: pointer;
+      text-align: center;
+    }
+    .ep-dl-btn {
+      border: none;
+      border-left: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.04);
+      color: var(--muted);
+      padding: 0 9px;
+      cursor: pointer;
+      font-size: 0.82rem;
+    }
+    .ep-dl-btn:hover { color: var(--accent); }
     .video-info {
-      margin-top: 10px;
-      font-size: 0.85rem;
+      font-size: 0.84rem;
       color: var(--muted);
       white-space: pre-wrap;
       background: var(--bg);
       padding: 10px 12px;
       border-radius: 10px;
       border: 1px solid var(--border);
-    }
-    .ep-list {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
-      margin-top: 14px;
     }
     .toast {
       position: fixed;
@@ -631,7 +803,7 @@
       color: var(--text);
       padding: 10px 16px;
       border-radius: 10px;
-      font-size: 0.88rem;
+      font-size: 0.86rem;
       z-index: 200;
       display: none;
       box-shadow: var(--shadow);
@@ -642,24 +814,26 @@
 <body>
   <header>
     <div class="nav-wrap">
-      <div class="brand">
+      <div class="brand" id="brandHome">
         <div class="brand-badge">🎬</div>
         <div>
-          <span>MovieBot Vault</span>
-          <span class="brand-sub">Telegram Cloud Cinema</span>
+          <span>MovieBot Cinema</span>
+          <span class="brand-sub">KKPhim + Telegram Cloud</span>
         </div>
       </div>
 
       <div class="tabs">
-        <button class="tab-btn active" data-tab="vault">Kho Telegram</button>
-        <button class="tab-btn" data-tab="external">Khám phá (KKPhim)</button>
+        <button class="tab-btn active" data-tab="explore">🔥 Khám phá</button>
+        <button class="tab-btn" data-tab="vault">☁️ Kho Telegram</button>
+        <button class="tab-btn" data-tab="watchlist">❤️ Theo dõi</button>
+        <button class="tab-btn" data-tab="history">🕒 Lịch sử</button>
       </div>
 
       <form class="search-bar" id="searchForm">
         <div class="search-input-wrap">
           <span class="search-icon">🔍</span>
-          <input type="text" id="searchInput" placeholder="Tìm tên phim, #tag, topic..." />
-          <button type="button" class="clear-search" id="clearSearchBtn" title="Xóa tìm kiếm">✕</button>
+          <input type="text" id="searchInput" placeholder="Tìm tên phim, thể loại, diễn viên..." />
+          <button type="button" class="clear-search" id="clearSearchBtn">✕</button>
         </div>
         <button type="submit" class="btn btn-primary">Tìm</button>
       </form>
@@ -667,50 +841,32 @@
   </header>
 
   <main>
-    <!-- Topic chips bar -->
-    <div class="topics-bar" id="topicsBar"></div>
+    <!-- Hero (Explore Home only) -->
+    <div id="heroArea"></div>
 
-    <!-- Stats & Controls -->
-    <div class="toolbar">
-      <div class="stats-items" id="statsText">
-        <span class="stat-pill">Đang kết nối máy chủ...</span>
-      </div>
-      <div class="controls-row" id="vaultControls">
-        <select id="sortSelect" title="Sắp xếp">
-          <option value="upload_desc">🕒 Mới tải lên</option>
-          <option value="upload_asc">📅 Cũ nhất</option>
-          <option value="size_desc">💾 Dung lượng lớn nhất</option>
-          <option value="size_asc">🪶 Dung lượng nhỏ nhất</option>
-          <option value="duration_desc">⏱ Thời lượng dài nhất</option>
-          <option value="duration_asc">⚡ Thời lượng ngắn nhất</option>
-          <option value="name_asc">🔤 Tên A → Z</option>
-          <option value="name_desc">🔤 Tên Z → A</option>
-        </select>
+    <!-- Quick Chips (Genres/Categories for Explore, Topics for Vault) -->
+    <div class="chips-bar" id="chipsBar"></div>
 
-        <div class="view-toggle" title="Chế độ hiển thị">
-          <button type="button" class="view-btn active" data-view="grid" id="viewGridBtn">⊞ Grid</button>
-          <button type="button" class="view-btn" data-view="list" id="viewListBtn">☰ List</button>
-        </div>
+    <!-- Toolbar -->
+    <div class="toolbar" id="toolbar"></div>
 
-        <button class="btn" id="syncBtn" type="button">🔄 Đồng bộ kho</button>
-      </div>
-    </div>
+    <!-- Main Content -->
+    <div id="contentArea"></div>
+    <div id="emptyState" class="empty" style="display:none;"></div>
 
-    <div id="moviesContainer" class="grid"></div>
-    <div id="emptyState" class="empty" style="display:none;">Không tìm thấy phim phù hợp.</div>
-
+    <!-- Pagination -->
     <div class="pagination" id="pagination" style="display:none;">
       <button class="btn" id="prevBtn">← Trang trước</button>
-      <span id="pageInfo" style="color:var(--muted);font-size:0.9rem;"></span>
+      <span id="pageInfo" style="color:var(--muted);font-size:0.88rem;"></span>
       <button class="btn" id="nextBtn">Trang sau →</button>
     </div>
   </main>
 
-  <!-- Video Player / Detail Modal -->
+  <!-- Modal -->
   <div class="modal-backdrop" id="playerModal">
     <div class="modal">
       <div class="modal-header">
-        <div class="modal-title" id="modalTitle">Đang phát</div>
+        <div class="modal-title" id="modalTitle">MovieBot</div>
         <button class="modal-close" id="closeModal">✕</button>
       </div>
       <div class="modal-body" id="modalBody"></div>
@@ -720,27 +876,88 @@
   <div class="toast" id="toast"></div>
 
   <script>
+    const GENRES = [
+      { slug: "", label: "Tất cả thể loại" },
+      { slug: "hanh-dong", label: "⚔️ Hành Động" },
+      { slug: "tinh-cam", label: "💕 Tình Cảm" },
+      { slug: "hai-huoc", label: "😂 Hài Hước" },
+      { slug: "co-trang", label: "🏯 Cổ Trang" },
+      { slug: "tam-ly", label: "🎭 Tâm Lý" },
+      { slug: "hinh-su", label: "🕵️ Hình Sự" },
+      { slug: "kinh-di", label: "👻 Kinh Dị" },
+      { slug: "vien-tuong", label: "🚀 Viễn Tưởng" },
+      { slug: "phieu-luu", label: "🧭 Phiêu Lưu" },
+      { slug: "vo-thuat", label: "🥋 Võ Thuật" },
+      { slug: "bi-an", label: "🧩 Bí Ẩn" },
+      { slug: "gia-dinh", label: "🏠 Gia Đình" },
+      { slug: "hoc-duong", label: "🎓 Học Đường" },
+      { slug: "than-thoai", label: "🐉 Thần Thoại" }
+    ];
+
+    const COUNTRIES = [
+      { slug: "", label: "Tất cả quốc gia" },
+      { slug: "trung-quoc", label: "Trung Quốc" },
+      { slug: "han-quoc", label: "Hàn Quốc" },
+      { slug: "nhat-ban", label: "Nhật Bản" },
+      { slug: "au-my", label: "Âu Mỹ" },
+      { slug: "thai-lan", label: "Thái Lan" },
+      { slug: "viet-nam", label: "Việt Nam" },
+      { slug: "dai-loan", label: "Đài Loan" },
+      { slug: "hong-kong", label: "Hồng Kông" },
+      { slug: "an-do", label: "Ấn Độ" }
+    ];
+
+    const QUICK_EXPLORE = [
+      { label: "🏠 Trang chủ", category: "", genre: "" },
+      { label: "🔥 Mới cập nhật", category: "phim-moi-cap-nhat", genre: "" },
+      { label: "📺 Phim Bộ", category: "phim-bo", genre: "" },
+      { label: "🎞 Phim Lẻ", category: "phim-le", genre: "" },
+      { label: "✨ Hoạt Hình", category: "hoat-hinh", genre: "" },
+      { label: "🎤 TV Shows", category: "tv-shows", genre: "" },
+      { label: "⚔️ Hành Động", category: "", genre: "hanh-dong" },
+      { label: "💕 Tình Cảm", category: "", genre: "tinh-cam" },
+      { label: "🏯 Cổ Trang", category: "", genre: "co-trang" },
+      { label: "😂 Hài Hước", category: "", genre: "hai-huoc" },
+      { label: "👻 Kinh Dị", category: "", genre: "kinh-di" },
+      { label: "🚀 Viễn Tưởng", category: "", genre: "vien-tuong" }
+    ];
+
     const state = {
-      tab: "vault",
+      tab: "explore",
       view: localStorage.getItem("mb_view") || "grid",
       page: 1,
       pages: 1,
       search: "",
+      // Explore filters
+      kkCategory: "",
+      kkGenre: "",
+      kkCountry: "",
+      kkYear: "",
+      kkSort: "default",
+      // Vault filters
       sortBy: "upload_desc",
       tag: "",
       topicId: 0,
       topics: [],
       totalAllMovies: 0,
-      syncTimer: null
+      totalBytes: 0,
+      isSyncing: false,
+      syncStatus: "",
+      syncTimer: null,
+      // User lists
+      watchlist: [],
+      watchlistSet: new Set(),
+      history: [],
+      hlsInstance: null
     };
 
-    const container = document.getElementById("moviesContainer");
+    const heroArea = document.getElementById("heroArea");
+    const chipsBar = document.getElementById("chipsBar");
+    const toolbar = document.getElementById("toolbar");
+    const contentArea = document.getElementById("contentArea");
     const emptyState = document.getElementById("emptyState");
     const pagination = document.getElementById("pagination");
     const pageInfo = document.getElementById("pageInfo");
-    const statsText = document.getElementById("statsText");
-    const topicsBar = document.getElementById("topicsBar");
-    const vaultControls = document.getElementById("vaultControls");
     const playerModal = document.getElementById("playerModal");
     const modalTitle = document.getElementById("modalTitle");
     const modalBody = document.getElementById("modalBody");
@@ -766,8 +983,7 @@
       const h = Math.floor(sec / 3600);
       const m = Math.floor((sec % 3600) / 60);
       const s = sec % 60;
-      if (h > 0) return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
-      return `${m}:${String(s).padStart(2, "0")}`;
+      return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}` : `${m}:${String(s).padStart(2, "0")}`;
     }
 
     function escapeHtml(str) {
@@ -776,149 +992,468 @@
       }[c]));
     }
 
-    function applyViewMode(mode) {
-      state.view = mode;
-      localStorage.setItem("mb_view", mode);
-      document.getElementById("viewGridBtn").classList.toggle("active", mode === "grid");
-      document.getElementById("viewListBtn").classList.toggle("active", mode === "list");
-      container.className = (state.tab === "vault" && mode === "list") ? "list-view" : "grid";
+    function renderSkeletons(cls = "poster-grid") {
+      contentArea.className = cls;
+      contentArea.innerHTML = Array.from({ length: 10 }).map(() => `<div class="skeleton"></div>`).join("");
     }
 
-    function renderSkeletons() {
-      container.className = "grid";
-      container.innerHTML = Array.from({ length: 8 }).map(() => `<div class="skeleton"></div>`).join("");
+    async function loadWatchlist() {
+      try {
+        const res = await fetch("/api/watchlist");
+        const data = await res.json();
+        state.watchlist = data.items || [];
+        state.watchlistSet = new Set(state.watchlist.map(x => x.item_key));
+      } catch (e) { console.error(e); }
     }
 
-    function renderTopicsBar() {
-      if (state.tab !== "vault") {
-        topicsBar.style.display = "none";
-        return;
+    async function toggleWatchlistItem(payload, btnEl) {
+      try {
+        const res = await fetch("/api/watchlist/toggle", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        state.watchlist = data.items || [];
+        state.watchlistSet = new Set(state.watchlist.map(x => x.item_key));
+        if (btnEl) {
+          btnEl.classList.toggle("saved", data.added);
+          btnEl.textContent = data.added ? "❤️" : "🤍";
+        }
+        showToast(data.added ? "Đã thêm vào Theo dõi!" : "Đã bỏ theo dõi");
+        if (state.tab === "watchlist") renderWatchlist();
+      } catch (e) {
+        showToast("Lỗi lưu theo dõi");
       }
-      topicsBar.style.display = "flex";
-      const allActive = state.topicId === 0 ? "active" : "";
-      let html = `
-        <button class="topic-chip ${allActive}" data-topic="0">
-          <span>🗂 Tất cả Topic</span>
-          <span class="topic-count">${state.totalAllMovies}</span>
-        </button>
+    }
+
+    async function recordHistory(payload) {
+      try {
+        await fetch("/api/history", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload)
+        });
+      } catch (e) {}
+    }
+
+    function createPosterCard(item) {
+      const key = `kk:${item.slug}`;
+      const isSaved = state.watchlistSet.has(key);
+      const poster = item.thumb_url || item.poster_url || "";
+      const card = document.createElement("div");
+      card.className = "card";
+      card.innerHTML = `
+        <div class="poster-wrap">
+          ${poster
+            ? `<img src="${escapeHtml(poster)}" loading="lazy" alt="${escapeHtml(item.name)}" onerror="this.style.display='none';this.nextElementSibling.style.display='block';" /><div class="thumb-fallback" style="display:none;">🎬</div>`
+            : `<div class="thumb-fallback">🎬</div>`}
+          <button class="fav-btn ${isSaved ? "saved" : ""}" title="Theo dõi">${isSaved ? "❤️" : "🤍"}</button>
+          ${item.quality ? `<span class="badge-tl">${escapeHtml(item.quality)}</span>` : ""}
+          ${item.lang ? `<span class="badge-bl">${escapeHtml(item.lang)}</span>` : ""}
+          ${item.year ? `<span class="badge-br">${escapeHtml(String(item.year))}</span>` : ""}
+        </div>
+        <div class="card-body">
+          <div class="card-title">${escapeHtml(item.name || item.origin_name)}</div>
+          <div class="card-sub">${escapeHtml(item.origin_name || "")}</div>
+        </div>
       `;
-      for (const t of state.topics) {
-        const active = Number(state.topicId) === Number(t.topic_id) ? "active" : "";
-        html += `
-          <button class="topic-chip ${active}" data-topic="${t.topic_id}">
-            <span>📁 ${escapeHtml(t.title)}</span>
-            <span class="topic-count">${t.movie_count || 0}</span>
-          </button>
-        `;
-      }
-      html += `<button class="topic-chip" id="refreshTopicsBtn" title="Quét lại danh sách topic từ Telegram">↻ Làm mới topic</button>`;
-      topicsBar.innerHTML = html;
+      const favBtn = card.querySelector(".fav-btn");
+      favBtn.onclick = e => {
+        e.stopPropagation();
+        toggleWatchlistItem({
+          item_key: key,
+          source_type: "kkphim",
+          slug: item.slug,
+          title: item.name || item.origin_name,
+          origin_name: item.origin_name || "",
+          poster_url: poster,
+          year: String(item.year || ""),
+          quality: item.quality || "",
+          episode_current: item.episode_current || ""
+        }, favBtn);
+      };
+      card.onclick = () => openExternalDetail(item.slug);
+      return card;
+    }
 
-      topicsBar.querySelectorAll(".topic-chip[data-topic]").forEach(btn => {
-        btn.onclick = () => {
-          state.topicId = Number(btn.dataset.topic || 0);
-          state.page = 1;
-          renderTopicsBar();
-          loadVault();
+    function renderExploreToolbar() {
+      const years = ["", "2026", "2025", "2024", "2023", "2022", "2021", "2020", "2019"];
+      toolbar.innerHTML = `
+        <div class="filter-group">
+          <select id="kkCatSel">
+            <option value="">Tất cả danh mục</option>
+            <option value="phim-moi-cap-nhat">Mới cập nhật</option>
+            <option value="phim-bo">Phim Bộ</option>
+            <option value="phim-le">Phim Lẻ</option>
+            <option value="hoat-hinh">Hoạt Hình</option>
+            <option value="tv-shows">TV Shows</option>
+          </select>
+          <select id="kkGenreSel">${GENRES.map(g => `<option value="${g.slug}">${g.label}</option>`).join("")}</select>
+          <select id="kkCountrySel">${COUNTRIES.map(c => `<option value="${c.slug}">${c.label}</option>`).join("")}</select>
+          <select id="kkYearSel">${years.map(y => `<option value="${y}">${y || "Tất cả năm"}</option>`).join("")}</select>
+          <select id="kkSortSel">
+            <option value="default">Mặc định</option>
+            <option value="name_asc">Tên A → Z</option>
+            <option value="name_desc">Tên Z → A</option>
+            <option value="year_desc">Năm mới nhất</option>
+          </select>
+          <button class="btn" id="kkResetBtn">Đặt lại</button>
+        </div>
+        <div class="view-toggle">
+          <button class="view-btn ${state.view === "grid" ? "active" : ""}" data-view="grid">⊞ Grid</button>
+          <button class="view-btn ${state.view === "list" ? "active" : ""}" data-view="list">☰ List</button>
+        </div>
+      `;
+
+      const catSel = document.getElementById("kkCatSel");
+      const genreSel = document.getElementById("kkGenreSel");
+      const countrySel = document.getElementById("kkCountrySel");
+      const yearSel = document.getElementById("kkYearSel");
+      const sortSel = document.getElementById("kkSortSel");
+
+      catSel.value = state.kkCategory;
+      genreSel.value = state.kkGenre;
+      countrySel.value = state.kkCountry;
+      yearSel.value = state.kkYear;
+      sortSel.value = state.kkSort;
+
+      const onFilterChange = () => {
+        state.kkCategory = catSel.value;
+        state.kkGenre = genreSel.value;
+        state.kkCountry = countrySel.value;
+        state.kkYear = yearSel.value;
+        state.kkSort = sortSel.value;
+        state.page = 1;
+        renderExploreChips();
+        loadExplore();
+      };
+      [catSel, genreSel, countrySel, yearSel].forEach(el => el.onchange = onFilterChange);
+      sortSel.onchange = () => {
+        state.kkSort = sortSel.value;
+        loadExplore();
+      };
+      document.getElementById("kkResetBtn").onclick = () => {
+        state.kkCategory = ""; state.kkGenre = ""; state.kkCountry = "";
+        state.kkYear = ""; state.kkSort = "default"; state.search = "";
+        searchInput.value = ""; clearSearchBtn.classList.remove("visible");
+        state.page = 1;
+        renderExploreChips();
+        renderExploreToolbar();
+        loadExplore();
+      };
+      toolbar.querySelectorAll(".view-btn").forEach(b => {
+        b.onclick = () => {
+          state.view = b.dataset.view;
+          localStorage.setItem("mb_view", state.view);
+          renderExploreToolbar();
+          loadExplore();
         };
       });
+    }
 
-      const refreshBtn = document.getElementById("refreshTopicsBtn");
-      if (refreshBtn) {
-        refreshBtn.onclick = async () => {
-          refreshBtn.textContent = "⏳ Đang quét...";
-          await loadTopics(true);
+    function renderExploreChips() {
+      chipsBar.style.display = "flex";
+      chipsBar.innerHTML = QUICK_EXPLORE.map((q, idx) => {
+        const isAct = state.kkCategory === q.category && state.kkGenre === q.genre && !state.kkCountry && !state.kkYear && !state.search;
+        return `<button class="chip ${isAct ? "active" : ""}" data-qidx="${idx}">${q.label}</button>`;
+      }).join("");
+      chipsBar.querySelectorAll(".chip").forEach(btn => {
+        btn.onclick = () => {
+          const q = QUICK_EXPLORE[Number(btn.dataset.qidx)];
+          state.kkCategory = q.category;
+          state.kkGenre = q.genre;
+          state.kkCountry = "";
+          state.kkYear = "";
+          state.search = "";
+          searchInput.value = ""; clearSearchBtn.classList.remove("visible");
+          state.page = 1;
+          renderExploreChips();
+          renderExploreToolbar();
+          loadExplore();
         };
+      });
+    }
+
+    function sortItemsLocally(items, sortKey) {
+      const arr = [...items];
+      if (sortKey === "name_asc") arr.sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+      else if (sortKey === "name_desc") arr.sort((a, b) => (b.name || "").localeCompare(a.name || ""));
+      else if (sortKey === "year_desc") arr.sort((a, b) => Number(b.year || 0) - Number(a.year || 0));
+      return arr;
+    }
+
+    async function loadExplore() {
+      emptyState.style.display = "none";
+      const isHome = !state.search && !state.kkCategory && !state.kkGenre && !state.kkCountry && !state.kkYear;
+
+      if (isHome) {
+        pagination.style.display = "none";
+        heroArea.innerHTML = `<div class="skeleton" style="height:290px;margin-bottom:18px;"></div>`;
+        contentArea.className = "";
+        contentArea.innerHTML = `<div class="skeleton" style="height:220px;"></div>`;
+        try {
+          const res = await fetch("/api/external/home");
+          const data = await res.json();
+          const sections = data.sections || [];
+          const first = sections[0]?.items?.[0];
+          if (first) {
+            const heroImg = first.poster_url || first.thumb_url || "";
+            const key = `kk:${first.slug}`;
+            const saved = state.watchlistSet.has(key);
+            heroArea.innerHTML = `
+              <div class="hero">
+                ${heroImg ? `<img class="hero-bg" src="${escapeHtml(heroImg)}" alt="" />` : ""}
+                <div class="hero-grad"></div>
+                <div class="hero-content">
+                  <div class="hero-badges">
+                    <span class="pill pill-accent">🔥 PHIM MỚI NỔI BẬT</span>
+                    ${first.year ? `<span class="pill">${escapeHtml(String(first.year))}</span>` : ""}
+                    ${first.quality ? `<span class="pill">${escapeHtml(first.quality)}</span>` : ""}
+                    ${first.lang ? `<span class="pill">${escapeHtml(first.lang)}</span>` : ""}
+                  </div>
+                  <div class="hero-title">${escapeHtml(first.name)}</div>
+                  <div class="hero-sub">${escapeHtml(first.origin_name || "")}</div>
+                  <div class="hero-actions">
+                    <button class="btn btn-primary" id="heroPlayBtn">▶ Xem ngay</button>
+                    <button class="btn" id="heroFavBtn">${saved ? "❤️ Đang theo dõi" : "🤍 Theo dõi"}</button>
+                  </div>
+                </div>
+              </div>
+            `;
+            document.getElementById("heroPlayBtn").onclick = () => openExternalDetail(first.slug);
+            document.getElementById("heroFavBtn").onclick = async (e) => {
+              await toggleWatchlistItem({
+                item_key: key, source_type: "kkphim", slug: first.slug,
+                title: first.name, origin_name: first.origin_name || "",
+                poster_url: heroImg, year: String(first.year || "")
+              });
+              const nowSaved = state.watchlistSet.has(key);
+              e.target.textContent = nowSaved ? "❤️ Đang theo dõi" : "🤍 Theo dõi";
+            };
+          } else {
+            heroArea.innerHTML = "";
+          }
+
+          contentArea.innerHTML = "";
+          for (const sec of sections) {
+            if (!sec.items || !sec.items.length) continue;
+            const secEl = document.createElement("div");
+            secEl.className = "section-block";
+            secEl.innerHTML = `
+              <div class="section-head">
+                <div class="section-title">${escapeHtml(sec.title)}</div>
+                <button class="section-more">Xem tất cả →</button>
+              </div>
+              <div class="carousel"></div>
+            `;
+            secEl.querySelector(".section-more").onclick = () => {
+              state.kkCategory = sec.filter.category || (sec.key === "latest" ? "phim-moi-cap-nhat" : "");
+              state.kkGenre = sec.filter.genre || "";
+              state.page = 1;
+              renderExploreChips();
+              renderExploreToolbar();
+              loadExplore();
+            };
+            const track = secEl.querySelector(".carousel");
+            sec.items.forEach(it => track.appendChild(createPosterCard(it)));
+            contentArea.appendChild(secEl);
+          }
+        } catch (e) {
+          heroArea.innerHTML = "";
+          emptyState.textContent = "Lỗi tải trang chủ KKPhim: " + e.message;
+          emptyState.style.display = "block";
+        }
+        return;
+      }
+
+      // Filtered / Search view
+      heroArea.innerHTML = "";
+      renderSkeletons(state.view === "list" ? "list-view" : "poster-grid");
+      const params = new URLSearchParams({ page: state.page, limit: 24 });
+      if (state.search) params.set("keyword", state.search);
+      if (state.kkCategory && state.kkCategory !== "phim-moi-cap-nhat") params.set("category", state.kkCategory);
+      if (state.kkGenre) params.set("genre", state.kkGenre);
+      if (state.kkCountry) params.set("country", state.kkCountry);
+      if (state.kkYear) params.set("year", state.kkYear);
+
+      try {
+        const res = await fetch(`/api/external/filter?${params.toString()}`);
+        const data = await res.json();
+        let items = sortItemsLocally(data.items || [], state.kkSort);
+        state.pages = data.total_pages || 1;
+        contentArea.innerHTML = "";
+        contentArea.className = state.view === "list" ? "list-view" : "poster-grid";
+
+        if (!items.length) {
+          emptyState.textContent = "Không tìm thấy phim phù hợp trên KKPhim.";
+          emptyState.style.display = "block";
+          pagination.style.display = "none";
+          return;
+        }
+
+        if (state.view === "list") {
+          for (const item of items) {
+            const poster = item.thumb_url || item.poster_url || "";
+            const key = `kk:${item.slug}`;
+            const saved = state.watchlistSet.has(key);
+            const row = document.createElement("div");
+            row.className = "list-row poster-row";
+            row.innerHTML = `
+              <div class="list-thumb poster">
+                ${poster ? `<img src="${escapeHtml(poster)}" loading="lazy" alt="" />` : `<div class="thumb-fallback" style="font-size:1.3rem;">🎬</div>`}
+              </div>
+              <div class="list-main">
+                <div class="list-title">${escapeHtml(item.name || item.origin_name)}</div>
+                <div class="list-sub">
+                  <span>${escapeHtml(item.origin_name || "")}</span>
+                  ${item.year ? `<span class="tag">${escapeHtml(String(item.year))}</span>` : ""}
+                  ${item.quality ? `<span class="tag">${escapeHtml(item.quality)}</span>` : ""}
+                  ${item.lang ? `<span class="tag">${escapeHtml(item.lang)}</span>` : ""}
+                </div>
+              </div>
+              <div class="list-actions">
+                <button class="btn fav-inline">${saved ? "❤️" : "🤍"}</button>
+                <span class="btn btn-primary">▶ Xem</span>
+              </div>
+            `;
+            row.querySelector(".fav-inline").onclick = e => {
+              e.stopPropagation();
+              toggleWatchlistItem({
+                item_key: key, source_type: "kkphim", slug: item.slug,
+                title: item.name, origin_name: item.origin_name || "",
+                poster_url: poster, year: String(item.year || "")
+              }, e.target);
+            };
+            row.onclick = () => openExternalDetail(item.slug);
+            contentArea.appendChild(row);
+          }
+        } else {
+          items.forEach(it => contentArea.appendChild(createPosterCard(it)));
+        }
+
+        pagination.style.display = "flex";
+        pageInfo.textContent = `Trang ${state.page} / ${state.pages}`;
+        document.getElementById("prevBtn").disabled = state.page <= 1;
+        document.getElementById("nextBtn").disabled = state.page >= state.pages;
+      } catch (e) {
+        contentArea.innerHTML = "";
+        emptyState.textContent = "Lỗi lọc phim KKPhim: " + e.message;
+        emptyState.style.display = "block";
       }
     }
 
+    /* ======================== VAULT TAB ======================== */
     async function loadTopics(forceRefresh = false) {
       try {
         const res = await fetch(`/api/topics${forceRefresh ? "?refresh=1" : ""}`);
         const data = await res.json();
         state.topics = data.topics || [];
-        renderTopicsBar();
-      } catch (e) {
-        console.error(e);
-      }
+        if (state.tab === "vault") renderVaultChips();
+      } catch (e) {}
     }
 
-    async function loadStats() {
+    function renderVaultChips() {
+      chipsBar.style.display = "flex";
+      let html = `
+        <button class="chip ${state.topicId === 0 ? "active" : ""}" data-topic="0">
+          <span>🗂 Tất cả Topic</span><span class="chip-count">${state.totalAllMovies}</span>
+        </button>
+      `;
+      for (const t of state.topics) {
+        html += `
+          <button class="chip ${Number(state.topicId) === Number(t.topic_id) ? "active" : ""}" data-topic="${t.topic_id}">
+            <span>📁 ${escapeHtml(t.title)}</span><span class="chip-count">${t.movie_count || 0}</span>
+          </button>
+        `;
+      }
+      html += `<button class="chip" id="refreshTopicsBtn">↻ Làm mới topic</button>`;
+      chipsBar.innerHTML = html;
+      chipsBar.querySelectorAll(".chip[data-topic]").forEach(b => {
+        b.onclick = () => {
+          state.topicId = Number(b.dataset.topic || 0);
+          state.page = 1;
+          renderVaultChips();
+          renderVaultToolbar();
+          loadVault();
+        };
+      });
+      const rBtn = document.getElementById("refreshTopicsBtn");
+      if (rBtn) rBtn.onclick = () => loadTopics(true);
+    }
+
+    function renderVaultToolbar() {
+      const tagChip = state.tag ? `<span class="active-filter-pill" id="clearTagPill">🏷 ${escapeHtml(state.tag)} ✕</span>` : "";
+      const syncHtml = state.isSyncing ? `<span class="stat-pill" style="color:var(--accent)">⏳ ${escapeHtml(state.syncStatus || "Đang quét...")}</span>` : "";
+      toolbar.innerHTML = `
+        <div class="stats-items">
+          <span class="stat-pill">🎞 Tổng: <strong>${state.totalAllMovies}</strong></span>
+          <span class="stat-pill">💾 <strong>${formatBytes(state.totalBytes)}</strong></span>
+          ${tagChip}${syncHtml}
+        </div>
+        <div class="filter-group">
+          <select id="vaultSortSel">
+            <option value="upload_desc">🕒 Mới tải lên</option>
+            <option value="upload_asc">📅 Cũ nhất</option>
+            <option value="size_desc">💾 Dung lượng lớn</option>
+            <option value="size_asc">🪶 Dung lượng nhỏ</option>
+            <option value="duration_desc">⏱ Thời lượng dài</option>
+            <option value="duration_asc">⚡ Thời lượng ngắn</option>
+            <option value="name_asc">🔤 Tên A → Z</option>
+            <option value="name_desc">🔤 Tên Z → A</option>
+          </select>
+          <div class="view-toggle">
+            <button class="view-btn ${state.view === "grid" ? "active" : ""}" data-view="grid">⊞ Grid</button>
+            <button class="view-btn ${state.view === "list" ? "active" : ""}" data-view="list">☰ List</button>
+          </div>
+          <button class="btn" id="syncBtn" ${state.isSyncing ? "disabled" : ""}>${state.isSyncing ? "⏳ Đang quét..." : (state.topicId > 0 ? "🔄 Quét topic" : "🔄 Đồng bộ tất cả")}</button>
+        </div>
+      `;
+      const sortSel = document.getElementById("vaultSortSel");
+      sortSel.value = state.sortBy;
+      sortSel.onchange = () => { state.sortBy = sortSel.value; state.page = 1; loadVault(); };
+      const clrTag = document.getElementById("clearTagPill");
+      if (clrTag) clrTag.onclick = () => { state.tag = ""; state.page = 1; renderVaultToolbar(); loadVault(); };
+      toolbar.querySelectorAll(".view-btn").forEach(b => {
+        b.onclick = () => { state.view = b.dataset.view; localStorage.setItem("mb_view", state.view); renderVaultToolbar(); loadVault(); };
+      });
+      document.getElementById("syncBtn").onclick = async () => {
+        const body = state.topicId > 0 ? { topic_id: state.topicId } : {};
+        const r = await fetch("/api/movies/sync", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+        const d = await r.json();
+        showToast(d.message || "Đang đồng bộ...");
+        pollStats();
+      };
+    }
+
+    async function pollStats() {
       try {
         const res = await fetch("/api/stats");
         const data = await res.json();
         state.totalAllMovies = data.total_movies ?? 0;
-
-        const tagChip = state.tag
-          ? `<span class="active-filter-pill" id="clearTagPill">🏷 ${escapeHtml(state.tag)} ✕</span>`
-          : "";
-        const syncText = data.is_syncing
-          ? `<span class="stat-pill" style="color:var(--accent)">⏳ ${escapeHtml(data.sync_status || "Đang đồng bộ...")}</span>`
-          : "";
-
-        statsText.innerHTML = `
-          <span class="stat-pill">🟢 <strong>${escapeHtml(data.server || "MovieBot")}</strong></span>
-          <span class="stat-pill">🎞 Tổng kho: <strong>${state.totalAllMovies}</strong></span>
-          <span class="stat-pill">💾 Dung lượng: <strong>${formatBytes(data.total_bytes || 0)}</strong></span>
-          ${tagChip}
-          ${syncText}
-        `;
-
-        const clearTagPill = document.getElementById("clearTagPill");
-        if (clearTagPill) {
-          clearTagPill.onclick = () => {
-            state.tag = "";
-            state.page = 1;
-            loadStats();
-            loadVault();
-          };
+        state.totalBytes = data.total_bytes ?? 0;
+        state.isSyncing = !!data.is_syncing;
+        state.syncStatus = data.sync_status || "";
+        if (state.tab === "vault") {
+          renderVaultToolbar();
+          renderVaultChips();
         }
-
-        const syncBtn = document.getElementById("syncBtn");
-        if (data.is_syncing) {
-          syncBtn.disabled = true;
-          syncBtn.textContent = "⏳ Đang đồng bộ...";
-          if (!state.syncTimer) {
-            state.syncTimer = setInterval(async () => {
-              await loadStats();
-            }, 2200);
-          }
-        } else {
-          syncBtn.disabled = false;
-          syncBtn.textContent = state.topicId > 0 ? "🔄 Quét topic này" : "🔄 Đồng bộ tất cả";
-          if (state.syncTimer) {
-            clearInterval(state.syncTimer);
-            state.syncTimer = null;
-            await loadTopics(false);
-            await loadVault();
-          }
+        if (state.isSyncing && !state.syncTimer) {
+          state.syncTimer = setInterval(pollStats, 2200);
+        } else if (!state.isSyncing && state.syncTimer) {
+          clearInterval(state.syncTimer);
+          state.syncTimer = null;
+          await loadTopics(false);
+          if (state.tab === "vault") loadVault();
         }
-        renderTopicsBar();
-      } catch (e) {
-        statsText.innerHTML = `<span class="stat-pill">⚠️ Mất kết nối tới server</span>`;
-      }
-    }
-
-    function bindTagClicks(rootEl) {
-      rootEl.querySelectorAll(".tag[data-tag]").forEach(el => {
-        el.onclick = e => {
-          e.stopPropagation();
-          state.tag = el.dataset.tag;
-          state.page = 1;
-          loadStats();
-          loadVault();
-        };
-      });
+      } catch (e) {}
     }
 
     async function loadVault() {
-      renderSkeletons();
+      heroArea.innerHTML = "";
       emptyState.style.display = "none";
-      const params = new URLSearchParams({
-        page: state.page,
-        limit: state.view === "list" ? 30 : 24,
-        sort_by: state.sortBy
-      });
+      renderSkeletons(state.view === "list" ? "list-view" : "vault-grid");
+      const params = new URLSearchParams({ page: state.page, limit: state.view === "list" ? 30 : 24, sort_by: state.sortBy });
       if (state.search) params.set("search", state.search);
       if (state.tag) params.set("tag", state.tag);
       if (state.topicId > 0) params.set("topic_id", state.topicId);
@@ -928,13 +1463,11 @@
         const data = await res.json();
         const items = data.items || [];
         state.pages = data.pages || 1;
-        applyViewMode(state.view);
-        container.innerHTML = "";
+        contentArea.innerHTML = "";
+        contentArea.className = state.view === "list" ? "list-view" : "vault-grid";
 
         if (!items.length) {
-          emptyState.textContent = state.totalAllMovies === 0
-            ? "Kho phim chưa có dữ liệu. Bấm '🔄 Đồng bộ tất cả' để quét các topic từ nhóm Telegram!"
-            : "Không tìm thấy phim phù hợp với bộ lọc hiện tại.";
+          emptyState.textContent = "Không có video phù hợp trong kho Telegram.";
           emptyState.style.display = "block";
           pagination.style.display = "none";
           return;
@@ -944,19 +1477,15 @@
           const resLabel = item.height ? `${item.height}p` : "";
           const durLabel = formatDuration(item.duration);
           const topicLabel = item.topic_name || (item.topic_id ? `Topic #${item.topic_id}` : "");
-          const tagsHtml = (item.tags || []).slice(0, 4).map(t =>
-            `<span class="tag" data-tag="${escapeHtml(t)}">${escapeHtml(t)}</span>`
-          ).join("");
+          const tagsHtml = (item.tags || []).slice(0, 4).map(t => `<span class="tag" data-tag="${escapeHtml(t)}">${escapeHtml(t)}</span>`).join("");
 
           if (state.view === "list") {
             const row = document.createElement("div");
             row.className = "list-row";
             row.innerHTML = `
               <div class="list-thumb">
-                ${item.has_thumb
-                  ? `<img src="/api/movies/${item.id}/thumbnail" loading="lazy" alt="${escapeHtml(item.title)}" onerror="this.style.display='none';this.nextElementSibling.style.display='block';" /><div class="thumb-fallback" style="display:none;font-size:1.4rem;">🎬</div>`
-                  : `<div class="thumb-fallback" style="font-size:1.4rem;">🎬</div>`}
-                ${durLabel ? `<span class="badge-duration">${durLabel}</span>` : ""}
+                ${item.has_thumb ? `<img src="/api/movies/${item.id}/thumbnail" loading="lazy" alt="" onerror="this.style.display='none'" />` : `<div class="thumb-fallback" style="font-size:1.3rem;">🎬</div>`}
+                ${durLabel ? `<span class="badge-br">${durLabel}</span>` : ""}
               </div>
               <div class="list-main">
                 <div class="list-title">${escapeHtml(item.title || item.file_name)}</div>
@@ -964,188 +1493,260 @@
                   ${topicLabel ? `<span class="tag">${escapeHtml(topicLabel)}</span>` : ""}
                   ${resLabel ? `<span>📺 ${escapeHtml(resLabel)}</span>` : ""}
                   <span>💾 ${formatBytes(item.file_size)}</span>
-                  <span>🕒 ${escapeHtml((item.created_at || "").slice(0, 16))}</span>
                 </div>
                 ${tagsHtml ? `<div class="tags">${tagsHtml}</div>` : ""}
               </div>
-              <div class="list-actions">
-                <span class="btn btn-primary">▶ Xem</span>
-              </div>
+              <div class="list-actions"><span class="btn btn-primary">▶ Xem</span></div>
             `;
-            bindTagClicks(row);
-            row.onclick = () => openPlayer(item);
-            container.appendChild(row);
+            row.querySelectorAll(".tag[data-tag]").forEach(el => el.onclick = e => { e.stopPropagation(); state.tag = el.dataset.tag; state.page = 1; renderVaultToolbar(); loadVault(); });
+            row.onclick = () => openVaultPlayer(item);
+            contentArea.appendChild(row);
           } else {
             const card = document.createElement("div");
             card.className = "card";
             card.innerHTML = `
               <div class="thumb-wrap">
-                ${item.has_thumb
-                  ? `<img src="/api/movies/${item.id}/thumbnail" loading="lazy" alt="${escapeHtml(item.title)}" onerror="this.style.display='none';this.nextElementSibling.style.display='block';" /><div class="thumb-fallback" style="display:none;">🎬</div>`
-                  : `<div class="thumb-fallback">🎬</div>`}
-                <div class="play-overlay"><div class="play-circle">▶</div></div>
-                ${resLabel ? `<span class="badge-res">${escapeHtml(resLabel)}</span>` : ""}
-                ${topicLabel ? `<span class="badge-topic">${escapeHtml(topicLabel)}</span>` : ""}
-                ${durLabel ? `<span class="badge-duration">${durLabel}</span>` : ""}
+                ${item.has_thumb ? `<img src="/api/movies/${item.id}/thumbnail" loading="lazy" alt="" onerror="this.style.display='none'" />` : `<div class="thumb-fallback">🎬</div>`}
+                ${resLabel ? `<span class="badge-tl">${escapeHtml(resLabel)}</span>` : ""}
+                ${topicLabel ? `<span class="badge-bl">${escapeHtml(topicLabel)}</span>` : ""}
+                ${durLabel ? `<span class="badge-br">${durLabel}</span>` : ""}
               </div>
               <div class="card-body">
                 <div class="card-title">${escapeHtml(item.title || item.file_name)}</div>
                 ${tagsHtml ? `<div class="tags">${tagsHtml}</div>` : ""}
-                <div class="card-meta">
-                  <span>💾 ${formatBytes(item.file_size)}</span>
-                  <span>#${item.id}</span>
-                </div>
+                <div class="card-meta"><span>💾 ${formatBytes(item.file_size)}</span><span>#${item.id}</span></div>
               </div>
             `;
-            bindTagClicks(card);
-            card.onclick = () => openPlayer(item);
-            container.appendChild(card);
+            card.querySelectorAll(".tag[data-tag]").forEach(el => el.onclick = e => { e.stopPropagation(); state.tag = el.dataset.tag; state.page = 1; renderVaultToolbar(); loadVault(); });
+            card.onclick = () => openVaultPlayer(item);
+            contentArea.appendChild(card);
           }
         }
-
         pagination.style.display = "flex";
         pageInfo.textContent = `Trang ${state.page} / ${state.pages} (${data.total} phim)`;
         document.getElementById("prevBtn").disabled = state.page <= 1;
         document.getElementById("nextBtn").disabled = state.page >= state.pages;
       } catch (e) {
-        container.innerHTML = "";
-        emptyState.textContent = "Lỗi tải danh sách phim: " + e.message;
+        contentArea.innerHTML = "";
+        emptyState.textContent = "Lỗi tải kho Telegram: " + e.message;
         emptyState.style.display = "block";
       }
     }
 
-    async function loadExternal() {
-      renderSkeletons();
+    /* ======================== WATCHLIST & HISTORY ======================== */
+    async function renderWatchlist() {
+      heroArea.innerHTML = "";
+      chipsBar.style.display = "none";
+      pagination.style.display = "none";
       emptyState.style.display = "none";
-      const url = state.search
-        ? `/api/external/search?q=${encodeURIComponent(state.search)}`
-        : `/api/external/latest?page=${state.page}`;
-
-      try {
-        const res = await fetch(url);
-        const data = await res.json();
-        const items = data.items || [];
-        container.className = "grid";
-        container.innerHTML = "";
-
-        if (!items.length) {
-          emptyState.textContent = "Không tìm thấy phim trên KKPhim.";
-          emptyState.style.display = "block";
-          pagination.style.display = "none";
-          return;
-        }
-
-        for (const item of items) {
-          const card = document.createElement("div");
-          card.className = "card";
-          const poster = item.poster_url || item.thumb_url || "";
-          card.innerHTML = `
-            <div class="thumb-wrap">
-              ${poster
-                ? `<img src="${escapeHtml(poster)}" loading="lazy" alt="${escapeHtml(item.name)}" onerror="this.style.display='none';this.nextElementSibling.style.display='block';" /><div class="thumb-fallback" style="display:none;">🎬</div>`
-                : `<div class="thumb-fallback">🎬</div>`}
-              ${item.year ? `<span class="badge-res">${escapeHtml(String(item.year))}</span>` : ""}
-              ${item.episode_current ? `<span class="badge-duration">${escapeHtml(item.episode_current)}</span>` : ""}
-            </div>
-            <div class="card-body">
-              <div class="card-title">${escapeHtml(item.name || item.origin_name)}</div>
-              <div class="card-meta">
-                <span>${escapeHtml(item.origin_name || "")}</span>
-              </div>
-            </div>
-          `;
-          card.onclick = () => openExternalDetail(item.slug);
-          container.appendChild(card);
-        }
-
-        pagination.style.display = state.search ? "none" : "flex";
-        pageInfo.textContent = `Trang ${state.page}`;
-        document.getElementById("prevBtn").disabled = state.page <= 1;
-        document.getElementById("nextBtn").disabled = false;
-      } catch (e) {
-        container.innerHTML = "";
-        emptyState.textContent = "Lỗi tải KKPhim: " + e.message;
+      await loadWatchlist();
+      toolbar.innerHTML = `<div class="stats-items"><span class="stat-pill">❤️ Đang theo dõi: <strong>${state.watchlist.length}</strong> phim</span></div>`;
+      contentArea.className = "poster-grid";
+      contentArea.innerHTML = "";
+      if (!state.watchlist.length) {
+        emptyState.textContent = "Chưa có phim nào trong danh sách theo dõi. Bấm 🤍 trên phim để lưu lại!";
         emptyState.style.display = "block";
+        return;
+      }
+      for (const w of state.watchlist) {
+        contentArea.appendChild(createPosterCard({
+          slug: w.slug, name: w.title, origin_name: w.origin_name,
+          thumb_url: w.poster_url, year: w.year, quality: w.quality, episode_current: w.episode_current
+        }));
       }
     }
 
-    function openPlayer(item) {
-      const streamUrl = `${location.origin}/api/movies/${item.id}/stream`;
+    async function renderHistory() {
+      heroArea.innerHTML = "";
+      chipsBar.style.display = "none";
+      pagination.style.display = "none";
+      emptyState.style.display = "none";
+      const res = await fetch("/api/history");
+      const data = await res.json();
+      state.history = data.items || [];
+      toolbar.innerHTML = `
+        <div class="stats-items"><span class="stat-pill">🕒 Lịch sử xem gần đây: <strong>${state.history.length}</strong> phim</span></div>
+        ${state.history.length ? `<button class="btn btn-danger" id="clearHistBtn">🗑 Xóa lịch sử</button>` : ""}
+      `;
+      const clr = document.getElementById("clearHistBtn");
+      if (clr) clr.onclick = async () => { await fetch("/api/history", { method: "DELETE" }); renderHistory(); };
+
+      contentArea.className = "list-view";
+      contentArea.innerHTML = "";
+      if (!state.history.length) {
+        emptyState.textContent = "Bạn chưa xem phim nào gần đây.";
+        emptyState.style.display = "block";
+        return;
+      }
+      for (const h of state.history) {
+        const row = document.createElement("div");
+        row.className = `list-row ${h.source_type === "kkphim" ? "poster-row" : ""}`;
+        row.innerHTML = `
+          <div class="list-thumb ${h.source_type === "kkphim" ? "poster" : ""}">
+            ${h.poster_url ? `<img src="${escapeHtml(h.poster_url)}" loading="lazy" alt="" />` : `<div class="thumb-fallback" style="font-size:1.3rem;">🎬</div>`}
+          </div>
+          <div class="list-main">
+            <div class="list-title">${escapeHtml(h.title)}</div>
+            <div class="list-sub">
+              ${h.episode_name ? `<span class="tag">▶ ${escapeHtml(h.episode_name)}</span>` : ""}
+              <span>🕒 ${escapeHtml(h.watched_at || "")}</span>
+            </div>
+          </div>
+          <div class="list-actions"><span class="btn btn-primary">▶ Xem tiếp</span></div>
+        `;
+        row.onclick = () => {
+          if (h.source_type === "kkphim" && h.slug) openExternalDetail(h.slug);
+          else if (h.message_id) openVaultPlayer({ id: h.message_id, title: h.title, file_name: h.title });
+        };
+        contentArea.appendChild(row);
+      }
+    }
+
+    /* ======================== PLAYERS ======================== */
+    function destroyHls() {
+      if (state.hlsInstance) {
+        state.hlsInstance.destroy();
+        state.hlsInstance = null;
+      }
+    }
+
+    function openVaultPlayer(item) {
+      destroyHls();
       modalTitle.textContent = item.title || item.file_name;
       modalBody.innerHTML = `
         <video controls autoplay playsinline src="/api/movies/${item.id}/stream"></video>
-        <div class="player-meta-bar">
-          <div style="display:flex;gap:8px;flex-wrap:wrap;font-size:0.82rem;color:var(--muted);">
-            ${item.topic_name ? `<span class="tag">📁 ${escapeHtml(item.topic_name)}</span>` : ""}
-            ${item.height ? `<span class="tag">📺 ${item.width}×${item.height}</span>` : ""}
-            <span class="tag">💾 ${formatBytes(item.file_size)}</span>
-            ${item.duration ? `<span class="tag">⏱ ${formatDuration(item.duration)}</span>` : ""}
-          </div>
-          <div style="display:flex;gap:8px;">
-            <button class="btn" id="copyStreamBtn">🔗 Copy Link Stream</button>
-            <a class="btn btn-primary" href="/api/movies/${item.id}/stream" download="${escapeHtml(item.file_name)}">⬇ Tải về</a>
-          </div>
-        </div>
         <div class="video-info">${escapeHtml(item.caption || item.file_name)}</div>
       `;
-      document.getElementById("copyStreamBtn").onclick = async () => {
-        try {
-          await navigator.clipboard.writeText(streamUrl);
-          showToast("Đã copy link stream!");
-        } catch {
-          showToast(streamUrl);
-        }
-      };
+      recordHistory({
+        item_key: `tg:${item.id}`, source_type: "telegram", message_id: item.id,
+        title: item.title || item.file_name, poster_url: `/api/movies/${item.id}/thumbnail`,
+        episode_name: item.topic_name || "Telegram Vault", stream_url: `/api/movies/${item.id}/stream`
+      });
       playerModal.classList.add("open");
     }
 
     async function openExternalDetail(slug) {
+      destroyHls();
       modalTitle.textContent = "Đang tải thông tin phim...";
-      modalBody.innerHTML = `<p style="color:var(--muted)">Đang lấy danh sách tập từ KKPhim...</p>`;
+      modalBody.innerHTML = `<p style="color:var(--muted)">Đang kết nối KKPhim...</p>`;
       playerModal.classList.add("open");
+
       try {
         const res = await fetch(`/api/external/movie/${encodeURIComponent(slug)}`);
         const detail = await res.json();
-        modalTitle.textContent = detail.name || slug;
-        const episodes = (detail.episodes && detail.episodes[0] && detail.episodes[0].server_data) || [];
-        const epBtns = episodes.map((ep, idx) =>
-          `<button class="btn" data-ep="${idx}">${escapeHtml(ep.name || ("Tập " + (idx + 1)))}</button>`
-        ).join("");
+        const mv = detail.movie || detail;
+        const servers = detail.episodes || [];
+        const poster = mv.poster_url || mv.thumb_url || "";
+        const key = `kk:${slug}`;
+        const saved = state.watchlistSet.has(key);
+
+        modalTitle.textContent = mv.name || slug;
         modalBody.innerHTML = `
-          <p style="color:var(--muted);font-size:0.9rem;">${escapeHtml(detail.content || "").replace(/<[^>]+>/g, "")}</p>
-          <div class="ep-list" id="epList">${epBtns || "<span>Chưa có tập phim</span>"}</div>
+          <div id="kkPlayerSlot"></div>
+          <div class="detail-hero">
+            ${poster ? `<img class="detail-poster" src="${escapeHtml(poster)}" alt="" />` : ""}
+            <div style="display:flex;flex-direction:column;gap:8px;">
+              <div style="font-size:1.1rem;font-weight:700;">${escapeHtml(mv.name)}</div>
+              <div style="font-size:0.84rem;color:var(--muted);">${escapeHtml(mv.origin_name || "")}</div>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;">
+                ${mv.year ? `<span class="tag">${escapeHtml(String(mv.year))}</span>` : ""}
+                ${mv.quality ? `<span class="tag">${escapeHtml(mv.quality)}</span>` : ""}
+                ${mv.lang ? `<span class="tag">${escapeHtml(mv.lang)}</span>` : ""}
+                ${mv.episode_current ? `<span class="tag">${escapeHtml(mv.episode_current)}</span>` : ""}
+                ${mv.time ? `<span class="tag">${escapeHtml(mv.time)}</span>` : ""}
+              </div>
+              <div style="display:flex;gap:8px;margin-top:4px;">
+                <button class="btn" id="detailFavBtn">${saved ? "❤️ Đang theo dõi" : "🤍 Theo dõi"}</button>
+              </div>
+            </div>
+          </div>
+          <div id="serverTabs" style="display:flex;gap:8px;flex-wrap:wrap;"></div>
+          <div class="ep-grid" id="epGrid"></div>
+          ${mv.content ? `<div class="video-info">${escapeHtml(mv.content.replace(/<[^>]+>/g, ""))}</div>` : ""}
         `;
-        document.querySelectorAll("#epList button").forEach(btn => {
-          btn.onclick = async () => {
-            const ep = episodes[Number(btn.dataset.ep)];
-            btn.disabled = true;
-            btn.textContent = "⏳ Đang gửi...";
-            try {
-              const r = await fetch("/api/external/download", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                  movie_name: detail.name,
-                  episode_name: ep.name,
-                  link_m3u8: ep.link_m3u8,
-                  slug
-                })
-              });
-              const out = await r.json();
-              showToast(out.message || (out.success ? "Đã thêm vào hàng đợi!" : out.error));
-              btn.textContent = "✅ " + (ep.name || "Đã thêm");
-            } catch (err) {
-              showToast("Lỗi gửi tải: " + err.message);
-              btn.disabled = false;
+
+        document.getElementById("detailFavBtn").onclick = async (e) => {
+          await toggleWatchlistItem({
+            item_key: key, source_type: "kkphim", slug,
+            title: mv.name, origin_name: mv.origin_name || "",
+            poster_url: poster, year: String(mv.year || ""), quality: mv.quality || ""
+          });
+          e.target.textContent = state.watchlistSet.has(key) ? "❤️ Đang theo dõi" : "🤍 Theo dõi";
+        };
+
+        let activeSrv = 0;
+        function playEpisode(ep, epEl) {
+          destroyHls();
+          document.querySelectorAll(".ep-item").forEach(x => x.classList.remove("playing"));
+          if (epEl) epEl.classList.add("playing");
+          const slot = document.getElementById("kkPlayerSlot");
+          if (ep.link_m3u8) {
+            slot.innerHTML = `<video id="hlsVideo" controls autoplay playsinline></video>`;
+            const video = document.getElementById("hlsVideo");
+            if (window.Hls && Hls.isSupported()) {
+              const hls = new Hls();
+              hls.loadSource(ep.link_m3u8);
+              hls.attachMedia(video);
+              state.hlsInstance = hls;
+            } else {
+              video.src = ep.link_m3u8;
             }
-          };
-        });
+          } else if (ep.link_embed) {
+            slot.innerHTML = `<iframe class="embed-player" src="${escapeHtml(ep.link_embed)}" allowfullscreen></iframe>`;
+          }
+          recordHistory({
+            item_key: key, source_type: "kkphim", slug,
+            title: mv.name, origin_name: mv.origin_name || "",
+            poster_url: poster, episode_name: ep.name || "Full", stream_url: ep.link_m3u8 || ""
+          });
+        }
+
+        function renderServer(idx) {
+          activeSrv = idx;
+          const sTabs = document.getElementById("serverTabs");
+          sTabs.innerHTML = servers.map((s, i) =>
+            `<button class="btn ${i === idx ? "btn-primary" : ""}" data-s="${i}">${escapeHtml(s.server_name || `Server ${i + 1}`)}</button>`
+          ).join("");
+          sTabs.querySelectorAll("button").forEach(b => b.onclick = () => renderServer(Number(b.dataset.s)));
+
+          const eps = (servers[idx] && servers[idx].server_data) || [];
+          const epGrid = document.getElementById("epGrid");
+          epGrid.innerHTML = "";
+          eps.forEach((ep, eIdx) => {
+            const box = document.createElement("div");
+            box.className = "ep-item";
+            box.innerHTML = `
+              <button class="ep-play-btn">▶ ${escapeHtml(ep.name || `Tập ${eIdx + 1}`)}</button>
+              <button class="ep-dl-btn" title="Tải về kho Telegram">⬇</button>
+            `;
+            box.querySelector(".ep-play-btn").onclick = () => playEpisode(ep, box);
+            box.querySelector(".ep-dl-btn").onclick = async (e) => {
+              e.stopPropagation();
+              const btn = e.target;
+              btn.disabled = true; btn.textContent = "⏳";
+              try {
+                const r = await fetch("/api/external/download", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ movie_name: mv.name, episode_name: ep.name, link_m3u8: ep.link_m3u8, slug })
+                });
+                const out = await r.json();
+                showToast(out.message || "Đã thêm vào hàng đợi Telegram!");
+                btn.textContent = "✅";
+              } catch { btn.textContent = "❌"; btn.disabled = false; }
+            };
+            epGrid.appendChild(box);
+          });
+        }
+
+        if (servers.length) renderServer(0);
       } catch (e) {
-        modalBody.innerHTML = `<p style="color:#ef4444">Lỗi: ${escapeHtml(e.message)}</p>`;
+        modalBody.innerHTML = `<p style="color:#ef4444">Lỗi tải phim: ${escapeHtml(e.message)}</p>`;
       }
     }
 
     function closeModal() {
+      destroyHls();
       playerModal.classList.remove("open");
       modalBody.innerHTML = "";
     }
@@ -1154,20 +1755,33 @@
     playerModal.onclick = e => { if (e.target === playerModal) closeModal(); };
     document.addEventListener("keydown", e => { if (e.key === "Escape") closeModal(); });
 
-    document.querySelectorAll(".tab-btn").forEach(btn => {
-      btn.onclick = () => {
-        document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
-        btn.classList.add("active");
-        state.tab = btn.dataset.tab;
-        state.page = 1;
-        vaultControls.style.display = state.tab === "vault" ? "flex" : "none";
-        renderTopicsBar();
-        refresh();
-      };
-    });
+    function switchTab(tab) {
+      state.tab = tab;
+      state.page = 1;
+      document.querySelectorAll(".tab-btn").forEach(b => b.classList.toggle("active", b.dataset.tab === tab));
+      if (tab === "explore") {
+        renderExploreChips();
+        renderExploreToolbar();
+        loadExplore();
+      } else if (tab === "vault") {
+        renderVaultChips();
+        renderVaultToolbar();
+        loadTopics(false);
+        pollStats();
+        loadVault();
+      } else if (tab === "watchlist") {
+        renderWatchlist();
+      } else if (tab === "history") {
+        renderHistory();
+      }
+    }
 
-    document.getElementById("viewGridBtn").onclick = () => { applyViewMode("grid"); loadVault(); };
-    document.getElementById("viewListBtn").onclick = () => { applyViewMode("list"); loadVault(); };
+    document.querySelectorAll(".tab-btn").forEach(btn => btn.onclick = () => switchTab(btn.dataset.tab));
+    document.getElementById("brandHome").onclick = () => {
+      state.kkCategory = ""; state.kkGenre = ""; state.kkCountry = ""; state.kkYear = ""; state.search = "";
+      searchInput.value = ""; clearSearchBtn.classList.remove("visible");
+      switchTab("explore");
+    };
 
     let searchDebounce = null;
     searchInput.addEventListener("input", () => {
@@ -1176,65 +1790,32 @@
       searchDebounce = setTimeout(() => {
         state.search = searchInput.value.trim();
         state.page = 1;
-        refresh();
-      }, 380);
+        if (state.tab === "vault") loadVault();
+        else { if (state.tab !== "explore") switchTab("explore"); else loadExplore(); }
+      }, 400);
     });
     clearSearchBtn.onclick = () => {
-      searchInput.value = "";
-      clearSearchBtn.classList.remove("visible");
-      state.search = "";
-      state.page = 1;
-      refresh();
+      searchInput.value = ""; clearSearchBtn.classList.remove("visible");
+      state.search = ""; state.page = 1;
+      if (state.tab === "vault") loadVault(); else loadExplore();
     };
     document.getElementById("searchForm").onsubmit = e => {
       e.preventDefault();
       clearTimeout(searchDebounce);
       state.search = searchInput.value.trim();
       state.page = 1;
-      refresh();
-    };
-
-    document.getElementById("sortSelect").onchange = e => {
-      state.sortBy = e.target.value;
-      state.page = 1;
-      loadVault();
-    };
-
-    document.getElementById("prevBtn").onclick = () => {
-      if (state.page > 1) { state.page--; refresh(); }
-    };
-    document.getElementById("nextBtn").onclick = () => {
-      state.page++; refresh();
-    };
-
-    document.getElementById("syncBtn").onclick = async () => {
-      const btn = document.getElementById("syncBtn");
-      btn.disabled = true;
-      try {
-        const body = state.topicId > 0 ? { topic_id: state.topicId } : {};
-        const res = await fetch("/api/movies/sync", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body)
-        });
-        const data = await res.json();
-        showToast(data.message || "Đã bắt đầu đồng bộ!");
-        await loadStats();
-      } catch (e) {
-        showToast("Lỗi đồng bộ: " + e.message);
-        btn.disabled = false;
-      }
-    };
-
-    function refresh() {
       if (state.tab === "vault") loadVault();
-      else loadExternal();
-    }
+      else { if (state.tab !== "explore") switchTab("explore"); else loadExplore(); }
+    };
 
-    applyViewMode(state.view);
-    loadStats();
-    loadTopics(false);
-    loadVault();
+    document.getElementById("prevBtn").onclick = () => { if (state.page > 1) { state.page--; if (state.tab === "vault") loadVault(); else loadExplore(); } };
+    document.getElementById("nextBtn").onclick = () => { state.page++; if (state.tab === "vault") loadVault(); else loadExplore(); };
+
+    (async function init() {
+      await loadWatchlist();
+      pollStats();
+      switchTab("explore");
+    })();
   </script>
 </body>
 </html>

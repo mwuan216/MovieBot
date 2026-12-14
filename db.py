@@ -843,3 +843,167 @@ def get_synced_video_keys(dest_key: str) -> tuple[set, set]:
     except Exception:
         pass
     return msg_pairs, file_uids
+
+# ==========================================================
+# WEB WATCHLIST (THEO DÕI) & WATCH HISTORY (LỊCH SỬ XEM)
+# ==========================================================
+
+def init_web_user_tables():
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS web_watchlist (
+                item_key TEXT PRIMARY KEY,
+                source_type TEXT NOT NULL,
+                slug TEXT DEFAULT '',
+                message_id INTEGER DEFAULT 0,
+                title TEXT NOT NULL,
+                origin_name TEXT DEFAULT '',
+                poster_url TEXT DEFAULT '',
+                year TEXT DEFAULT '',
+                quality TEXT DEFAULT '',
+                episode_current TEXT DEFAULT '',
+                added_at TEXT DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS web_watch_history (
+                item_key TEXT PRIMARY KEY,
+                source_type TEXT NOT NULL,
+                slug TEXT DEFAULT '',
+                message_id INTEGER DEFAULT 0,
+                title TEXT NOT NULL,
+                origin_name TEXT DEFAULT '',
+                poster_url TEXT DEFAULT '',
+                episode_name TEXT DEFAULT '',
+                stream_url TEXT DEFAULT '',
+                watched_at TEXT DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        conn.commit()
+
+
+def get_watchlist(limit: int = 100) -> list:
+    init_web_user_tables()
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT item_key, source_type, slug, message_id, title, origin_name,
+                   poster_url, year, quality, episode_current, added_at
+            FROM web_watchlist
+            ORDER BY added_at DESC
+            LIMIT ?
+        """, (limit,))
+        return [
+            {
+                "item_key": r[0],
+                "source_type": r[1],
+                "slug": r[2],
+                "message_id": r[3],
+                "title": r[4],
+                "origin_name": r[5],
+                "poster_url": r[6],
+                "year": r[7],
+                "quality": r[8],
+                "episode_current": r[9],
+                "added_at": r[10],
+            }
+            for r in cursor.fetchall()
+        ]
+
+
+def toggle_watchlist(item: dict) -> bool:
+    init_web_user_tables()
+    key = item.get("item_key") or (f"kk:{item.get('slug')}" if item.get("slug") else f"tg:{item.get('message_id')}")
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT 1 FROM web_watchlist WHERE item_key = ?", (key,))
+        exists = cursor.fetchone() is not None
+        if exists:
+            cursor.execute("DELETE FROM web_watchlist WHERE item_key = ?", (key,))
+            conn.commit()
+            return False
+        cursor.execute("""
+            INSERT INTO web_watchlist
+            (item_key, source_type, slug, message_id, title, origin_name, poster_url, year, quality, episode_current, added_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'))
+        """, (
+            key,
+            item.get("source_type", "kkphim"),
+            item.get("slug", ""),
+            int(item.get("message_id") or 0),
+            item.get("title", "Phim"),
+            item.get("origin_name", ""),
+            item.get("poster_url", ""),
+            str(item.get("year") or ""),
+            item.get("quality", ""),
+            item.get("episode_current", ""),
+        ))
+        conn.commit()
+        return True
+
+
+def get_watch_history(limit: int = 100) -> list:
+    init_web_user_tables()
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT item_key, source_type, slug, message_id, title, origin_name,
+                   poster_url, episode_name, stream_url, watched_at
+            FROM web_watch_history
+            ORDER BY watched_at DESC
+            LIMIT ?
+        """, (limit,))
+        return [
+            {
+                "item_key": r[0],
+                "source_type": r[1],
+                "slug": r[2],
+                "message_id": r[3],
+                "title": r[4],
+                "origin_name": r[5],
+                "poster_url": r[6],
+                "episode_name": r[7],
+                "stream_url": r[8],
+                "watched_at": r[9],
+            }
+            for r in cursor.fetchall()
+        ]
+
+
+def add_watch_history(item: dict):
+    init_web_user_tables()
+    key = item.get("item_key") or (f"kk:{item.get('slug')}" if item.get("slug") else f"tg:{item.get('message_id')}")
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            INSERT INTO web_watch_history
+            (item_key, source_type, slug, message_id, title, origin_name, poster_url, episode_name, stream_url, watched_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'))
+            ON CONFLICT(item_key) DO UPDATE SET
+                title=excluded.title,
+                origin_name=excluded.origin_name,
+                poster_url=CASE WHEN excluded.poster_url != '' THEN excluded.poster_url ELSE web_watch_history.poster_url END,
+                episode_name=excluded.episode_name,
+                stream_url=excluded.stream_url,
+                watched_at=datetime('now', 'localtime')
+        """, (
+            key,
+            item.get("source_type", "kkphim"),
+            item.get("slug", ""),
+            int(item.get("message_id") or 0),
+            item.get("title", "Phim"),
+            item.get("origin_name", ""),
+            item.get("poster_url", ""),
+            item.get("episode_name", ""),
+            item.get("stream_url", ""),
+        ))
+        conn.commit()
+
+
+def clear_watch_history():
+    init_web_user_tables()
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("DELETE FROM web_watch_history")
+        conn.commit()
