@@ -57,7 +57,7 @@ class MovieApiServer:
 
     def _setup_routes(self):
         self.app.router.add_route("OPTIONS", "/{tail:.*}", self.options_handler)
-        if config.ENABLE_WEB_UI:
+        if getattr(config, "ENABLE_WEB_UI", True):
             self.app.router.add_get("/", self.serve_index)
         self.app.router.add_get("/api/topics", self.get_topics)
         self.app.router.add_get("/api/movies", self.get_movies)
