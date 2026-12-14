@@ -16,6 +16,7 @@ CHUNK_SIZE = 1024 * 1024  # 1MB chunk cho Telegram stream
 
 THUMB_CACHE_DIR = os.path.join(config.DOWNLOAD_DIR, "thumbnails")
 os.makedirs(THUMB_CACHE_DIR, exist_ok=True)
+WEB_INDEX_PATH = os.path.join(config.BASE_DIR, "web", "index.html")
 
 
 def parse_range_header(range_header: str, file_size: int):
@@ -54,6 +55,7 @@ class MovieApiServer:
 
     def _setup_routes(self):
         self.app.router.add_route("OPTIONS", "/{tail:.*}", self.options_handler)
+        self.app.router.add_get("/", self.serve_index)
         self.app.router.add_get("/api/movies", self.get_movies)
         self.app.router.add_post("/api/movies/sync", self.sync_vault)
         self.app.router.add_get("/api/movies/{id}/stream", self.stream_movie)
@@ -67,6 +69,12 @@ class MovieApiServer:
         self.app.router.add_post("/api/pull", self.pull_stream_api)
         self.app.router.add_post("/api/restart", self.restart_api)
         self.app.router.add_get("/api/restart", self.restart_api)
+
+    async def serve_index(self, request: web.Request):
+        """Phục vụ giao diện web xem phim trực tuyến"""
+        if os.path.isfile(WEB_INDEX_PATH):
+            return web.FileResponse(WEB_INDEX_PATH)
+        return web.Response(status=404, text="MovieBot Web UI not found.")
 
     async def get_external_latest(self, request: web.Request):
         page = int(request.query.get("page", 1))

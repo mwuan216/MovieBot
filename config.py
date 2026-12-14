@@ -63,4 +63,4 @@ CONTROL_GROUP_ID = int(os.getenv("CONTROL_GROUP_ID", "-1004495574377"))
 MAX_SAFE_BYTES = int(os.getenv("MAX_SAFE_BYTES", str(1950 * 1024 * 1024)))
 
 API_SERVER_HOST = os.getenv("API_SERVER_HOST", "0.0.0.0")
-API_SERVER_PORT = int(os.getenv("API_SERVER_PORT", "8088"))
+API_SERVER_PORT = int(os.getenv("API_SERVER_PORT") or os.getenv("SERVER_PORT") or "8088")

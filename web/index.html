@@ -1,0 +1,718 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MovieBot Vault — Kho Phim Trực Tuyến</title>
+  <style>
+    :root {
+      --bg: #0b0d12;
+      --surface: #141821;
+      --surface-2: #1b2130;
+      --border: rgba(255, 255, 255, 0.08);
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #f97316;
+      --accent-hover: #ea580c;
+      --success: #22c55e;
+      --radius: 14px;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      line-height: 1.5;
+    }
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      background: rgba(11, 13, 18, 0.88);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+    }
+    .nav-wrap {
+      max-width: 1360px;
+      margin: 0 auto;
+      padding: 14px 20px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 14px;
+      justify-content: space-between;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 1.15rem;
+      letter-spacing: -0.02em;
+    }
+    .brand-badge {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      background: linear-gradient(135deg, var(--accent), #ef4444);
+      display: grid;
+      place-items: center;
+      font-size: 1.1rem;
+    }
+    .tabs {
+      display: flex;
+      gap: 8px;
+      background: var(--surface);
+      padding: 4px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+    }
+    .tab-btn {
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      padding: 7px 14px;
+      border-radius: 8px;
+      font-size: 0.9rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: 0.2s;
+    }
+    .tab-btn.active {
+      background: var(--accent);
+      color: #fff;
+    }
+    .search-bar {
+      display: flex;
+      gap: 8px;
+      flex: 1;
+      max-width: 440px;
+      min-width: 240px;
+    }
+    .search-bar input {
+      flex: 1;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 9px 14px;
+      border-radius: 10px;
+      outline: none;
+      font-size: 0.92rem;
+    }
+    .search-bar input:focus { border-color: var(--accent); }
+    .btn {
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      padding: 9px 14px;
+      border-radius: 10px;
+      font-size: 0.88rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: 0.2s;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      white-space: nowrap;
+    }
+    .btn:hover { border-color: rgba(255, 255, 255, 0.22); }
+    .btn-primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+    .btn-primary:hover { background: var(--accent-hover); }
+    .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+
+    main {
+      max-width: 1360px;
+      margin: 0 auto;
+      padding: 20px;
+    }
+    .stats-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 12px 16px;
+      margin-bottom: 20px;
+      font-size: 0.88rem;
+      color: var(--muted);
+    }
+    .stats-items {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 16px;
+      align-items: center;
+    }
+    .stat-pill strong { color: var(--text); }
+    .controls-row {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    select {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 8px 12px;
+      border-radius: 10px;
+      font-size: 0.88rem;
+      outline: none;
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+      gap: 16px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow: hidden;
+      cursor: pointer;
+      transition: transform 0.18s ease, border-color 0.18s ease;
+      display: flex;
+      flex-direction: column;
+    }
+    .card:hover {
+      transform: translateY(-3px);
+      border-color: rgba(249, 115, 22, 0.5);
+    }
+    .thumb-wrap {
+      position: relative;
+      aspect-ratio: 16 / 10;
+      background: linear-gradient(135deg, #171c28, #0f131c);
+      overflow: hidden;
+      display: grid;
+      place-items: center;
+    }
+    .thumb-wrap img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .thumb-fallback {
+      color: var(--muted);
+      font-size: 2rem;
+      opacity: 0.5;
+    }
+    .badge-duration {
+      position: absolute;
+      right: 8px;
+      bottom: 8px;
+      background: rgba(0, 0, 0, 0.78);
+      color: #fff;
+      font-size: 0.75rem;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 6px;
+    }
+    .badge-res {
+      position: absolute;
+      left: 8px;
+      top: 8px;
+      background: rgba(249, 115, 22, 0.9);
+      color: #fff;
+      font-size: 0.7rem;
+      font-weight: 700;
+      padding: 2px 6px;
+      border-radius: 6px;
+    }
+    .card-body {
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      flex: 1;
+    }
+    .card-title {
+      font-size: 0.94rem;
+      font-weight: 600;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+    .card-meta {
+      margin-top: auto;
+      font-size: 0.78rem;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .tags {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+    .tag {
+      font-size: 0.72rem;
+      background: var(--surface-2);
+      color: #cbd5e1;
+      padding: 2px 7px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+    }
+
+    .pagination {
+      margin-top: 24px;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      gap: 12px;
+    }
+    .empty {
+      text-align: center;
+      padding: 60px 20px;
+      color: var(--muted);
+      background: var(--surface);
+      border: 1px dashed var(--border);
+      border-radius: var(--radius);
+    }
+
+    /* Modal Player */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.82);
+      backdrop-filter: blur(6px);
+      z-index: 100;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      width: 100%;
+      max-width: 980px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      overflow: hidden;
+      max-height: 92vh;
+      display: flex;
+      flex-direction: column;
+    }
+    .modal-header {
+      padding: 14px 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      border-bottom: 1px solid var(--border);
+    }
+    .modal-title { font-weight: 700; font-size: 1rem; }
+    .modal-close {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--text);
+      width: 34px;
+      height: 34px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 1.1rem;
+    }
+    .modal-body {
+      padding: 16px 18px;
+      overflow-y: auto;
+    }
+    video {
+      width: 100%;
+      max-height: 62vh;
+      background: #000;
+      border-radius: 10px;
+      outline: none;
+    }
+    .video-info {
+      margin-top: 12px;
+      font-size: 0.86rem;
+      color: var(--muted);
+      white-space: pre-wrap;
+    }
+    .ep-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 12px;
+    }
+    .toast {
+      position: fixed;
+      bottom: 20px;
+      right: 20px;
+      background: var(--surface-2);
+      border: 1px solid var(--accent);
+      color: var(--text);
+      padding: 10px 16px;
+      border-radius: 10px;
+      font-size: 0.88rem;
+      z-index: 200;
+      display: none;
+    }
+    .toast.show { display: block; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="nav-wrap">
+      <div class="brand">
+        <div class="brand-badge">🎬</div>
+        <span>MovieBot Vault</span>
+      </div>
+
+      <div class="tabs">
+        <button class="tab-btn active" data-tab="vault">Kho Telegram</button>
+        <button class="tab-btn" data-tab="external">Khám phá (KKPhim)</button>
+      </div>
+
+      <form class="search-bar" id="searchForm">
+        <input type="text" id="searchInput" placeholder="Tìm tên phim hoặc từ khóa..." />
+        <button type="submit" class="btn btn-primary">Tìm</button>
+      </form>
+    </div>
+  </header>
+
+  <main>
+    <div class="stats-bar">
+      <div class="stats-items" id="statsText">
+        <span class="stat-pill">Đang tải thông tin kho phim...</span>
+      </div>
+      <div class="controls-row" id="vaultControls">
+        <select id="sortSelect">
+          <option value="upload_desc">Mới tải lên</option>
+          <option value="upload_asc">Cũ nhất</option>
+          <option value="size_desc">Dung lượng lớn</option>
+          <option value="title_asc">Tên A-Z</option>
+        </select>
+        <button class="btn" id="syncBtn" type="button">🔄 Đồng bộ kho</button>
+      </div>
+    </div>
+
+    <div id="grid" class="grid"></div>
+    <div id="emptyState" class="empty" style="display:none;">Không tìm thấy phim phù hợp.</div>
+
+    <div class="pagination" id="pagination" style="display:none;">
+      <button class="btn" id="prevBtn">← Trang trước</button>
+      <span id="pageInfo" style="color:var(--muted);font-size:0.9rem;"></span>
+      <button class="btn" id="nextBtn">Trang sau →</button>
+    </div>
+  </main>
+
+  <!-- Video Player Modal -->
+  <div class="modal-backdrop" id="playerModal">
+    <div class="modal">
+      <div class="modal-header">
+        <div class="modal-title" id="modalTitle">Đang phát</div>
+        <button class="modal-close" id="closeModal">✕</button>
+      </div>
+      <div class="modal-body" id="modalBody"></div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const state = {
+      tab: "vault",
+      page: 1,
+      pages: 1,
+      search: "",
+      sortBy: "upload_desc",
+      tag: ""
+    };
+
+    const grid = document.getElementById("grid");
+    const emptyState = document.getElementById("emptyState");
+    const pagination = document.getElementById("pagination");
+    const pageInfo = document.getElementById("pageInfo");
+    const statsText = document.getElementById("statsText");
+    const vaultControls = document.getElementById("vaultControls");
+    const playerModal = document.getElementById("playerModal");
+    const modalTitle = document.getElementById("modalTitle");
+    const modalBody = document.getElementById("modalBody");
+    const toastEl = document.getElementById("toast");
+
+    function showToast(msg) {
+      toastEl.textContent = msg;
+      toastEl.classList.add("show");
+      setTimeout(() => toastEl.classList.remove("show"), 3200);
+    }
+
+    function formatBytes(bytes) {
+      if (!bytes) return "0 B";
+      const units = ["B", "KB", "MB", "GB", "TB"];
+      const i = Math.floor(Math.log(bytes) / Math.log(1024));
+      return (bytes / Math.pow(1024, i)).toFixed(i >= 2 ? 2 : 0) + " " + units[i];
+    }
+
+    function formatDuration(sec) {
+      if (!sec) return "";
+      const h = Math.floor(sec / 3600);
+      const m = Math.floor((sec % 3600) / 60);
+      const s = sec % 60;
+      if (h > 0) return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+      return `${m}:${String(s).padStart(2, "0")}`;
+    }
+
+    function escapeHtml(str) {
+      return (str || "").replace(/[&<>"']/g, c => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+      }[c]));
+    }
+
+    async function loadStats() {
+      try {
+        const res = await fetch("/api/stats");
+        const data = await res.json();
+        statsText.innerHTML = `
+          <span class="stat-pill">🟢 <strong>${escapeHtml(data.server || "MovieBot")}</strong></span>
+          <span class="stat-pill">🎞 Tổng phim: <strong>${data.total_movies ?? 0}</strong></span>
+          <span class="stat-pill">💾 Dung lượng: <strong>${formatBytes(data.total_bytes || 0)}</strong></span>
+          ${data.is_syncing ? '<span class="stat-pill" style="color:var(--accent)">⏳ Đang đồng bộ...</span>' : ""}
+        `;
+      } catch (e) {
+        statsText.innerHTML = `<span class="stat-pill">⚠️ Không tải được thống kê server</span>`;
+      }
+    }
+
+    async function loadVault() {
+      grid.innerHTML = "";
+      emptyState.style.display = "none";
+      const params = new URLSearchParams({
+        page: state.page,
+        limit: 24,
+        sort_by: state.sortBy
+      });
+      if (state.search) params.set("search", state.search);
+      if (state.tag) params.set("tag", state.tag);
+
+      try {
+        const res = await fetch(`/api/movies?${params.toString()}`);
+        const data = await res.json();
+        const items = data.items || [];
+        state.pages = data.pages || 1;
+
+        if (!items.length) {
+          emptyState.style.display = "block";
+          pagination.style.display = "none";
+          return;
+        }
+
+        for (const item of items) {
+          const card = document.createElement("div");
+          card.className = "card";
+          const resLabel = item.height ? `${item.height}p` : "";
+          const durLabel = formatDuration(item.duration);
+          const tagsHtml = (item.tags || []).slice(0, 3).map(t => `<span class="tag">${escapeHtml(t)}</span>`).join("");
+
+          card.innerHTML = `
+            <div class="thumb-wrap">
+              ${item.has_thumb
+                ? `<img src="/api/movies/${item.id}/thumbnail" loading="lazy" alt="${escapeHtml(item.title)}" onerror="this.style.display='none';this.nextElementSibling.style.display='block';" /><div class="thumb-fallback" style="display:none;">🎬</div>`
+                : `<div class="thumb-fallback">🎬</div>`}
+              ${resLabel ? `<span class="badge-res">${escapeHtml(resLabel)}</span>` : ""}
+              ${durLabel ? `<span class="badge-duration">${durLabel}</span>` : ""}
+            </div>
+            <div class="card-body">
+              <div class="card-title">${escapeHtml(item.title || item.file_name)}</div>
+              <div class="tags">${tagsHtml}</div>
+              <div class="card-meta">
+                <span>${formatBytes(item.file_size)}</span>
+                <span>#${item.id}</span>
+              </div>
+            </div>
+          `;
+          card.onclick = () => openPlayer(item);
+          grid.appendChild(card);
+        }
+
+        pagination.style.display = "flex";
+        pageInfo.textContent = `Trang ${state.page} / ${state.pages} (${data.total} phim)`;
+        document.getElementById("prevBtn").disabled = state.page <= 1;
+        document.getElementById("nextBtn").disabled = state.page >= state.pages;
+      } catch (e) {
+        emptyState.textContent = "Lỗi tải danh sách phim: " + e.message;
+        emptyState.style.display = "block";
+      }
+    }
+
+    async function loadExternal() {
+      grid.innerHTML = "";
+      emptyState.style.display = "none";
+      const url = state.search
+        ? `/api/external/search?q=${encodeURIComponent(state.search)}`
+        : `/api/external/latest?page=${state.page}`;
+
+      try {
+        const res = await fetch(url);
+        const data = await res.json();
+        const items = data.items || [];
+
+        if (!items.length) {
+          emptyState.style.display = "block";
+          pagination.style.display = "none";
+          return;
+        }
+
+        for (const item of items) {
+          const card = document.createElement("div");
+          card.className = "card";
+          const poster = item.poster_url || item.thumb_url || "";
+          card.innerHTML = `
+            <div class="thumb-wrap">
+              ${poster
+                ? `<img src="${escapeHtml(poster)}" loading="lazy" alt="${escapeHtml(item.name)}" onerror="this.style.display='none';this.nextElementSibling.style.display='block';" /><div class="thumb-fallback" style="display:none;">🎬</div>`
+                : `<div class="thumb-fallback">🎬</div>`}
+              ${item.year ? `<span class="badge-res">${escapeHtml(String(item.year))}</span>` : ""}
+              ${item.episode_current ? `<span class="badge-duration">${escapeHtml(item.episode_current)}</span>` : ""}
+            </div>
+            <div class="card-body">
+              <div class="card-title">${escapeHtml(item.name || item.origin_name)}</div>
+              <div class="card-meta">
+                <span>${escapeHtml(item.origin_name || "")}</span>
+              </div>
+            </div>
+          `;
+          card.onclick = () => openExternalDetail(item.slug);
+          grid.appendChild(card);
+        }
+
+        pagination.style.display = state.search ? "none" : "flex";
+        pageInfo.textContent = `Trang ${state.page}`;
+        document.getElementById("prevBtn").disabled = state.page <= 1;
+        document.getElementById("nextBtn").disabled = false;
+      } catch (e) {
+        emptyState.textContent = "Lỗi tải KKPhim: " + e.message;
+        emptyState.style.display = "block";
+      }
+    }
+
+    function openPlayer(item) {
+      modalTitle.textContent = item.title || item.file_name;
+      modalBody.innerHTML = `
+        <video controls autoplay playsinline src="/api/movies/${item.id}/stream"></video>
+        <div class="video-info">${escapeHtml(item.caption || item.file_name)}</div>
+      `;
+      playerModal.classList.add("open");
+    }
+
+    async function openExternalDetail(slug) {
+      modalTitle.textContent = "Đang tải thông tin phim...";
+      modalBody.innerHTML = `<p style="color:var(--muted)">Đang lấy danh sách tập từ KKPhim...</p>`;
+      playerModal.classList.add("open");
+      try {
+        const res = await fetch(`/api/external/movie/${encodeURIComponent(slug)}`);
+        const detail = await res.json();
+        modalTitle.textContent = detail.name || slug;
+        const episodes = (detail.episodes && detail.episodes[0] && detail.episodes[0].server_data) || [];
+        const epBtns = episodes.map((ep, idx) =>
+          `<button class="btn" data-ep="${idx}">${escapeHtml(ep.name || ("Tập " + (idx + 1)))}</button>`
+        ).join("");
+        modalBody.innerHTML = `
+          <p style="color:var(--muted);font-size:0.9rem;">${escapeHtml(detail.content || "").replace(/<[^>]+>/g, "")}</p>
+          <div class="ep-list" id="epList">${epBtns || "<span>Chưa có tập phim</span>"}</div>
+        `;
+        document.querySelectorAll("#epList button").forEach(btn => {
+          btn.onclick = async () => {
+            const ep = episodes[Number(btn.dataset.ep)];
+            btn.disabled = true;
+            btn.textContent = "⏳ Đang gửi...";
+            try {
+              const r = await fetch("/api/external/download", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  movie_name: detail.name,
+                  episode_name: ep.name,
+                  link_m3u8: ep.link_m3u8,
+                  slug
+                })
+              });
+              const out = await r.json();
+              showToast(out.message || (out.success ? "Đã thêm vào hàng đợi!" : out.error));
+              btn.textContent = "✅ " + (ep.name || "Đã thêm");
+            } catch (err) {
+              showToast("Lỗi gửi tải: " + err.message);
+              btn.disabled = false;
+            }
+          };
+        });
+      } catch (e) {
+        modalBody.innerHTML = `<p style="color:#ef4444">Lỗi: ${escapeHtml(e.message)}</p>`;
+      }
+    }
+
+    function closeModal() {
+      playerModal.classList.remove("open");
+      modalBody.innerHTML = "";
+    }
+
+    document.getElementById("closeModal").onclick = closeModal;
+    playerModal.onclick = e => { if (e.target === playerModal) closeModal(); };
+
+    document.querySelectorAll(".tab-btn").forEach(btn => {
+      btn.onclick = () => {
+        document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
+        btn.classList.add("active");
+        state.tab = btn.dataset.tab;
+        state.page = 1;
+        vaultControls.style.display = state.tab === "vault" ? "flex" : "none";
+        refresh();
+      };
+    });
+
+    document.getElementById("searchForm").onsubmit = e => {
+      e.preventDefault();
+      state.search = document.getElementById("searchInput").value.trim();
+      state.page = 1;
+      refresh();
+    };
+
+    document.getElementById("sortSelect").onchange = e => {
+      state.sortBy = e.target.value;
+      state.page = 1;
+      loadVault();
+    };
+
+    document.getElementById("prevBtn").onclick = () => {
+      if (state.page > 1) { state.page--; refresh(); }
+    };
+    document.getElementById("nextBtn").onclick = () => {
+      state.page++; refresh();
+    };
+
+    document.getElementById("syncBtn").onclick = async () => {
+      const btn = document.getElementById("syncBtn");
+      btn.disabled = true;
+      try {
+        const res = await fetch("/api/movies/sync", { method: "POST" });
+        const data = await res.json();
+        showToast(data.message || "Đã bắt đầu đồng bộ!");
+        setTimeout(loadStats, 1500);
+      } catch (e) {
+        showToast("Lỗi đồng bộ: " + e.message);
+      } finally {
+        setTimeout(() => { btn.disabled = false; }, 2000);
+      }
+    };
+
+    function refresh() {
+      if (state.tab === "vault") loadVault();
+      else loadExternal();
+    }
+
+    loadStats();
+    loadVault();
+  </script>
+</body>
+</html>
