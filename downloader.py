@@ -1197,7 +1197,7 @@ def download_stream(stream_url: str, referer_url: str, origin_url: str = "", coo
         ydl_opts['cookiefile'] = cookies_path
 
     # Tăng tốc Aria2 phân đoạn (multi-connection) cho direct streams
-    if not has_range and os.path.exists(aria2_path) and not is_m3u8 and not is_audio_only:
+    if not has_range and aria2_path and os.path.exists(aria2_path) and not is_m3u8 and not is_audio_only:
         ydl_opts['external_downloader'] = {'default': aria2_path}
         ydl_opts['external_downloader_args'] = {
             'default': [
@@ -1251,7 +1251,7 @@ def download_stream(stream_url: str, referer_url: str, origin_url: str = "", coo
             ydl_opts.pop('download_ranges', None)
             ydl_opts.pop('force_keyframes_at_cuts', None)
             ydl_opts.pop('external_downloader_args', None)
-            if os.path.exists(aria2_path) and not is_m3u8 and not is_audio_only:
+            if aria2_path and os.path.exists(aria2_path) and not is_m3u8 and not is_audio_only:
                 ydl_opts['external_downloader'] = {'default': aria2_path}
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 info = ydl.extract_info(stream_url, download=True)
