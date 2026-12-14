@@ -64,3 +64,4 @@ MAX_SAFE_BYTES = int(os.getenv("MAX_SAFE_BYTES", str(1950 * 1024 * 1024)))
 
 API_SERVER_HOST = os.getenv("API_SERVER_HOST", "0.0.0.0")
 API_SERVER_PORT = int(os.getenv("API_SERVER_PORT") or os.getenv("SERVER_PORT") or "8088")
+ENABLE_WEB_UI = os.getenv("ENABLE_WEB_UI", "1").strip().lower() in ("1", "true", "yes", "on")
