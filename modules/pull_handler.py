@@ -247,7 +247,7 @@ def is_direct_stream(url: str) -> bool:
     stream_exts = (".m3u8", ".mp4", ".mkv", ".webm", ".ts", ".m4v", ".mp3", ".m4a")
     if any(clean_u.endswith(ext) for ext in stream_exts):
         return True
-    if any(k in u for k in [".m3u8", "/hls/", "manifest", "helvid.com/m/", "upload18", "/s/", "/v/"]):
+    if any(k in u for k in [".m3u8", "/hls/", "helvid.com/m/", "surrit.com/", "sixst", "upload18"]):
         return True
     return False
 

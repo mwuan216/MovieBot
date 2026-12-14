@@ -1212,11 +1212,15 @@ def download_stream(stream_url: str, referer_url: str, origin_url: str = "", coo
             ]
         }
 
+    def _execute_ydl(opts, target_url):
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info_res = ydl.extract_info(target_url, download=True)
+            t_res = info_res.get('title', output_name)
+            f_res = ydl.prepare_filename(info_res)
+            return t_res, f_res
+
     try:
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(stream_url, download=True)
-            title = info.get('title', output_name)
-            merged_file = ydl.prepare_filename(info)
+        title, merged_file = _execute_ydl(ydl_opts, stream_url)
     except DownloadCancelledException:
         raise
     except Exception as e:
@@ -1240,10 +1244,7 @@ def download_stream(stream_url: str, referer_url: str, origin_url: str = "", coo
             hls_offset_start = None
             hls_offset_end = None
             stream_url = original_stream_url
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                info = ydl.extract_info(stream_url, download=True)
-                title = info.get('title', output_name)
-                merged_file = ydl.prepare_filename(info)
+            title, merged_file = _execute_ydl(ydl_opts, stream_url)
         # 2. Nếu cắt từ xa gặp lỗi (FFmpeg exit code 3199971767 hoặc tương đương), tự động fallback về tải full và cắt cục bộ
         elif has_range and ('download_ranges' in ydl_opts) and ("ffmpeg exited with code" in err_msg or "3199971767" in err_msg or "DownloadError" in type(e).__name__):
             if progress_callback:
@@ -1253,42 +1254,70 @@ def download_stream(stream_url: str, referer_url: str, origin_url: str = "", coo
             ydl_opts.pop('external_downloader_args', None)
             if aria2_path and os.path.exists(aria2_path) and not is_m3u8 and not is_audio_only:
                 ydl_opts['external_downloader'] = {'default': aria2_path}
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                info = ydl.extract_info(stream_url, download=True)
-                title = info.get('title', output_name)
-                merged_file = ydl.prepare_filename(info)
+            title, merged_file = _execute_ydl(ydl_opts, stream_url)
         elif "cannot parse data" in err_msg.lower() or "facebook" in err_msg.lower():
             if progress_callback:
                 progress_callback("🔄 <i>Đang thử lại với cấu hình trích xuất dự phòng cho Facebook...</i>")
             ydl_opts.pop('http_headers', None)
             ydl_opts.pop('impersonate', None)
             ydl_opts.pop('extractor_args', None)
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                info = ydl.extract_info(stream_url, download=True)
-                title = info.get('title', output_name)
-                merged_file = ydl.prepare_filename(info)
+            title, merged_file = _execute_ydl(ydl_opts, stream_url)
         elif "curl" in err_msg.lower() or "55" in err_msg or "transporterror" in err_msg.lower():
             if progress_callback:
                 progress_callback("🔄 <i>Đang chuyển sang socket tải native để khắc phục lỗi mạng...</i>")
             ydl_opts.pop('impersonate', None)
             ydl_opts.pop('extractor_args', None)
             ydl_opts['net_backend'] = 'urllib'
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                info = ydl.extract_info(stream_url, download=True)
-                title = info.get('title', output_name)
-                merged_file = ydl.prepare_filename(info)
-        elif "403" in err_msg or "Cloudflare" in err_msg:
-            try:
-                from yt_dlp.networking.impersonate import ImpersonateTarget
-                ydl_opts['impersonate'] = ImpersonateTarget.from_str('chrome')
-                ydl_opts['extractor_args'] = {'generic': {'impersonate': ['chrome']}}
-            except Exception:
-                pass
-            ydl_opts['concurrent_fragment_downloads'] = 1
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                info = ydl.extract_info(stream_url, download=True)
-                title = info.get('title', output_name)
-                merged_file = ydl.prepare_filename(info)
+            title, merged_file = _execute_ydl(ydl_opts, stream_url)
+        elif "404" in err_msg or "403" in err_msg or "Cloudflare" in err_msg:
+            retry_profiles = []
+            # Profile A: Bỏ Referer/Origin/Cookie & impersonate (nhiều CDN trả 404/403 nếu Origin/Referer không khớp)
+            clean_opts = dict(ydl_opts)
+            clean_opts.pop('impersonate', None)
+            clean_opts.pop('extractor_args', None)
+            clean_opts['net_backend'] = 'urllib'
+            clean_opts['http_headers'] = {
+                'User-Agent': headers.get('User-Agent', IOS_SAFARI_UA),
+                'Accept': '*/*',
+            }
+            retry_profiles.append(clean_opts)
+
+            # Profile B: Dùng chính cdn_origin làm Referer/Origin
+            if cdn_origin:
+                self_origin_opts = dict(clean_opts)
+                self_origin_opts['http_headers'] = {
+                    'User-Agent': headers.get('User-Agent', IOS_SAFARI_UA),
+                    'Accept': '*/*',
+                    'Referer': f"{cdn_origin}/",
+                    'Origin': cdn_origin,
+                }
+                retry_profiles.append(self_origin_opts)
+
+            # Profile C: Chrome impersonate + 1 fragment thread (cho 403 / Cloudflare)
+            if "403" in err_msg or "Cloudflare" in err_msg:
+                cf_opts = dict(ydl_opts)
+                try:
+                    from yt_dlp.networking.impersonate import ImpersonateTarget
+                    cf_opts['impersonate'] = ImpersonateTarget.from_str('chrome')
+                    cf_opts['extractor_args'] = {'generic': {'impersonate': ['chrome']}}
+                except Exception:
+                    pass
+                cf_opts['concurrent_fragment_downloads'] = 1
+                retry_profiles.append(cf_opts)
+
+            last_exc = e
+            succeeded = False
+            for r_opts in retry_profiles:
+                try:
+                    title, merged_file = _execute_ydl(r_opts, stream_url)
+                    succeeded = True
+                    break
+                except DownloadCancelledException:
+                    raise
+                except Exception as re_exc:
+                    last_exc = re_exc
+            if not succeeded:
+                raise last_exc
         else:
             raise e
 

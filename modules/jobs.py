@@ -497,24 +497,94 @@ async def run_pipeline_job(job: DownloadJob):
                 or (job.stream_info.get("sub_url") if isinstance(job.stream_info, dict) else None)
                 or (job.crawler_meta.get("sub_url") if isinstance(job.crawler_meta, dict) else None)
             )
-            file_paths, downloaded_title = await current_loop.run_in_executor(
-                None,
-                download_stream,
-                target_stream_url,
-                referer,
-                job.stream_info.get("origin", ""),
-                job.stream_info.get("cookie", ""),
-                job.file_prefix,
-                config.DOWNLOAD_DIR,
-                sync_progress_callback,
-                is_cancelled,
-                job.quality,
-                cancel_cmd_str,
-                job.is_audio_only,
-                job.trim_start,
-                job.trim_end,
-                sub_url
-            )
+            try:
+                file_paths, downloaded_title = await current_loop.run_in_executor(
+                    None,
+                    download_stream,
+                    target_stream_url,
+                    referer,
+                    job.stream_info.get("origin", ""),
+                    job.stream_info.get("cookie", ""),
+                    job.file_prefix,
+                    config.DOWNLOAD_DIR,
+                    sync_progress_callback,
+                    is_cancelled,
+                    job.quality,
+                    cancel_cmd_str,
+                    job.is_audio_only,
+                    job.trim_start,
+                    job.trim_end,
+                    sub_url
+                )
+            except Exception as dl_err:
+                if "404" not in str(dl_err):
+                    raise
+                # Fallback khi link m3u8/index trả về 404: thử bóc lại từ link_embed hoặc server khác
+                fallback_candidates = []
+                meta = job.crawler_meta if isinstance(job.crawler_meta, dict) else {}
+                embed_url = meta.get("link_embed") or ""
+                if embed_url:
+                    try:
+                        from sniffer import sniff_video_streams
+                        sniff_res = await sniff_video_streams(embed_url, referer=referer or embed_url)
+                        for s_item in (sniff_res or {}).get("streams", []):
+                            cand_u = s_item.get("url", "")
+                            if cand_u and cand_u != target_stream_url:
+                                fallback_candidates.append((cand_u, embed_url))
+                    except Exception:
+                        pass
+                c_slug = meta.get("slug") or ""
+                c_source = meta.get("source") or ""
+                c_ep_slug = (meta.get("ep_slug") or "").lower()
+                c_ep_name = (meta.get("ep_name") or "").lower()
+                if c_slug and c_source:
+                    try:
+                        from modules.crawler import crawler
+                        for try_src in ([c_source] + [s for s in ("phimapi", "vsmov") if s != c_source]):
+                            det = await crawler.get_movie_detail(c_slug, source=try_src)
+                            if not det:
+                                continue
+                            for s_idx, srv in enumerate(det.get("episodes", [])):
+                                for e_idx, ep_d in enumerate(srv.get("server_data", [])):
+                                    e_slug = (ep_d.get("slug") or "").lower()
+                                    e_name = (ep_d.get("name") or "").lower()
+                                    if (c_ep_slug and e_slug == c_ep_slug) or (c_ep_name and e_name == c_ep_name):
+                                        ep_s = await crawler.extract_episode_stream(det, server_idx=s_idx, ep_idx=e_idx)
+                                        cand_u = (ep_s or {}).get("stream_url", "")
+                                        cand_ref = (ep_s or {}).get("referer", referer)
+                                        if cand_u and cand_u != target_stream_url:
+                                            fallback_candidates.append((cand_u, cand_ref))
+                    except Exception:
+                        pass
+
+                recovered = False
+                last_fb_err = dl_err
+                for fb_url, fb_ref in fallback_candidates:
+                    try:
+                        file_paths, downloaded_title = await current_loop.run_in_executor(
+                            None,
+                            download_stream,
+                            fb_url,
+                            fb_ref,
+                            "",
+                            "",
+                            job.file_prefix,
+                            config.DOWNLOAD_DIR,
+                            sync_progress_callback,
+                            is_cancelled,
+                            job.quality,
+                            cancel_cmd_str,
+                            job.is_audio_only,
+                            job.trim_start,
+                            job.trim_end,
+                            sub_url
+                        )
+                        recovered = True
+                        break
+                    except Exception as fb_err:
+                        last_fb_err = fb_err
+                if not recovered:
+                    raise last_fb_err
             job.download_ended_at = time.time()
             job.file_paths = file_paths
 

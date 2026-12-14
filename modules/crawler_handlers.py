@@ -223,6 +223,7 @@ async def queue_episodes_batch(
                 "ep_slug": ep_slug,
                 "stream_hash": stream_hash,
                 "tmdb_id": tmdb_id,
+                "link_embed": stream_info.get("link_embed", ""),
                 "sub_url": stream_info.get("sub_url")
             }
         }
@@ -670,6 +671,7 @@ async def cb_download_episode(client: Client, callback_query: CallbackQuery):
                 "ep_slug": stream_info.get("ep_slug", ""),
                 "stream_hash": stream_hash,
                 "tmdb_id": tmdb_id,
+                "link_embed": stream_info.get("link_embed", ""),
                 "sub_url": stream_info.get("sub_url")
             }
         }
