@@ -4,6 +4,7 @@ import math
 import asyncio
 import logging
 from aiohttp import web
+from pyrogram import raw
 import config
 import db
 from modules.core import user, bot
@@ -51,11 +52,13 @@ class MovieApiServer:
         self.runner = None
         self.site = None
         self._is_syncing = False
+        self._sync_status = ""
         self._setup_routes()
 
     def _setup_routes(self):
         self.app.router.add_route("OPTIONS", "/{tail:.*}", self.options_handler)
         self.app.router.add_get("/", self.serve_index)
+        self.app.router.add_get("/api/topics", self.get_topics)
         self.app.router.add_get("/api/movies", self.get_movies)
         self.app.router.add_post("/api/movies/sync", self.sync_vault)
         self.app.router.add_get("/api/movies/{id}/stream", self.stream_movie)
@@ -208,29 +211,101 @@ class MovieApiServer:
         data = {
             "status": "online",
             "server": "MovieBot Media Streamer",
-            "group_id": dest.get("movie_group_id") or dest.get("group_id"),
+            "group_id": dest.get("movie_group_id") or dest.get("group_id") or str(config.CONTROL_GROUP_ID),
             "topic_movie": dest.get("topic_movie"),
             "total_movies": stats.get("total_movies", 0),
             "total_bytes": stats.get("total_bytes", 0),
-            "is_syncing": self._is_syncing
+            "is_syncing": self._is_syncing,
+            "sync_status": self._sync_status,
+            "topics_count": len(db.get_vault_topics()),
         }
         response = web.json_response(data)
         await handle_cors(request, response)
         return response
 
+    def _resolve_vault_group_id(self):
+        dest = db.get_topic_destinations()
+        raw_group_id = dest.get("movie_group_id") or dest.get("group_id") or config.CONTROL_GROUP_ID
+        try:
+            return int(raw_group_id)
+        except (ValueError, TypeError):
+            return raw_group_id
+
+    async def _fetch_forum_topics(self, group_id) -> list:
+        """Lấy toàn bộ danh sách Forum Topics của nhóm gốc từ Telegram và lưu cache"""
+        topics = []
+        try:
+            from modules.core import ensure_userbot_in_chat
+            await ensure_userbot_in_chat(group_id)
+        except Exception:
+            pass
+
+        try:
+            peer = await user.resolve_peer(group_id)
+            res = await user.invoke(
+                raw.functions.channels.GetForumTopics(
+                    channel=peer,
+                    offset_date=0,
+                    offset_id=0,
+                    offset_topic=0,
+                    limit=100,
+                )
+            )
+            for t in getattr(res, "topics", []) or []:
+                tid = getattr(t, "id", 0)
+                title = getattr(t, "title", None)
+                if tid and title:
+                    topics.append({
+                        "topic_id": int(tid),
+                        "title": str(title).strip(),
+                        "icon_color": getattr(t, "icon_color", 0) or 0,
+                    })
+        except Exception as e:
+            logger.warning(f"[MovieAPI] GetForumTopics({group_id}) không khả dụng: {e}")
+
+        if not topics:
+            dest = db.get_topic_destinations()
+            fallback_map = [
+                (dest.get("topic_movie"), "Phim (Movie)"),
+                (dest.get("topic_mp3"), "Nhạc (MP3)"),
+                (dest.get("topic_photo"), "Ảnh (Photo)"),
+            ]
+            for raw_tid, label in fallback_map:
+                if raw_tid and str(raw_tid).isdigit():
+                    topics.append({"topic_id": int(raw_tid), "title": label, "icon_color": 0})
+            if not topics:
+                topics.append({"topic_id": 317, "title": "Kho Phim", "icon_color": 0})
+
+        db.upsert_vault_topics(str(group_id), topics)
+        return topics
+
+    async def get_topics(self, request: web.Request):
+        refresh = request.query.get("refresh", "0") == "1"
+        topics = db.get_vault_topics()
+        if refresh or not topics:
+            group_id = self._resolve_vault_group_id()
+            await self._fetch_forum_topics(group_id)
+            topics = db.get_vault_topics()
+
+        response = web.json_response({"topics": topics})
+        await handle_cors(request, response)
+        return response
+
     async def get_movies(self, request: web.Request):
         page = int(request.query.get("page", 1))
-        limit = int(request.query.get("limit", 30))
+        limit = int(request.query.get("limit", 24))
         search = request.query.get("search")
         sort_by = request.query.get("sort_by", "upload_desc")
         tag = request.query.get("tag")
+        raw_topic = request.query.get("topic_id")
+        topic_id = int(raw_topic) if (raw_topic and raw_topic.isdigit()) else None
 
         # Nếu cache rỗng, tự động kích hoạt sync nền
         stats = db.get_cached_movies_stats()
         if stats.get("total_movies", 0) == 0 and not self._is_syncing:
             asyncio.create_task(self._do_sync_topic())
 
-        data = db.query_cached_movies(page=page, limit=limit, search=search, sort_by=sort_by, tag=tag)
+        data = db.query_cached_movies(page=page, limit=limit, search=search, sort_by=sort_by, tag=tag, topic_id=topic_id)
 
         # Gắn thêm đường dẫn stream & thumbnail đầy đủ
         base_url = f"http://{request.host}"
@@ -245,58 +320,57 @@ class MovieApiServer:
 
     async def sync_vault(self, request: web.Request):
         if self._is_syncing:
-            response = web.json_response({"success": False, "message": "Đang đồng bộ..."})
+            response = web.json_response({"success": False, "message": self._sync_status or "Đang đồng bộ..."})
             await handle_cors(request, response)
             return response
 
-        asyncio.create_task(self._do_sync_topic())
-        response = web.json_response({"success": True, "message": "Bắt đầu quét và đồng bộ kho phim Telegram!"})
+        target_topic_id = None
+        raw_tid = request.query.get("topic_id")
+        if not raw_tid:
+            try:
+                body = await request.json()
+                raw_tid = str(body.get("topic_id", ""))
+            except Exception:
+                raw_tid = ""
+        if raw_tid and raw_tid.isdigit() and int(raw_tid) > 0:
+            target_topic_id = int(raw_tid)
+
+        asyncio.create_task(self._do_sync_topic(target_topic_id=target_topic_id))
+        msg = f"Bắt đầu quét topic #{target_topic_id}!" if target_topic_id else "Bắt đầu quét toàn bộ topic trong nhóm gốc!"
+        response = web.json_response({"success": True, "message": msg})
         await handle_cors(request, response)
         return response
 
-    async def _do_sync_topic(self):
+    async def _do_sync_topic(self, target_topic_id: int = None):
         if self._is_syncing:
             return
         self._is_syncing = True
-        logger.info("[MovieAPI] Bắt đầu quét và đồng bộ kho phim từ Telegram...")
+        self._sync_status = "Đang lấy danh sách topic..."
+        logger.info("[MovieAPI] Bắt đầu quét và đồng bộ kho phim theo topic từ Telegram...")
         try:
-            dest = db.get_topic_destinations()
-            raw_group_id = dest.get("movie_group_id") or dest.get("group_id") or config.CONTROL_GROUP_ID
-            raw_topic_id = dest.get("topic_movie") or "317"
+            group_id = self._resolve_vault_group_id()
+            topics = await self._fetch_forum_topics(group_id)
+            topic_map = {t["topic_id"]: t["title"] for t in topics}
 
-            try:
-                group_id = int(raw_group_id)
-            except (ValueError, TypeError):
-                group_id = raw_group_id
+            if target_topic_id:
+                scan_topics = [(target_topic_id, topic_map.get(target_topic_id, f"Topic #{target_topic_id}"))]
+            else:
+                scan_topics = [(t["topic_id"], t["title"]) for t in topics]
 
-            try:
-                topic_id = int(raw_topic_id)
-            except (ValueError, TypeError):
-                topic_id = 317
+            total_count = 0
 
-            count = 0
-            # Đảm bảo Userbot có thể resolve và truy cập group_id
-            try:
-                from modules.core import ensure_userbot_in_chat
-                await ensure_userbot_in_chat(group_id)
-            except Exception as e_join:
-                logger.warning(f"[MovieAPI] ensure_userbot_in_chat({group_id}) note: {e_join}")
-
-            # Quét các tin nhắn trong topic bằng get_discussion_replies hoặc get_chat_history
-            async def process_msg(msg):
-                nonlocal count
+            async def process_msg(msg, tid: int, tname: str):
+                nonlocal total_count
                 media = msg.video or (msg.document if msg.document and msg.document.mime_type and msg.document.mime_type.startswith("video/") else None)
                 if not media:
                     return
 
                 file_name = media.file_name or f"movie_{msg.id}.mp4"
                 caption = msg.caption or ""
-                # Bóc tách tiêu đề sạch từ caption hoặc tên file
                 title = caption.split("\n")[0] if caption else file_name
                 title = re.sub(r'^[🎬🎵\s]+', '', title).strip()
-                title = re.sub(r'<[^>]+>', '', title).strip()  # Bỏ HTML tags
+                title = re.sub(r'<[^>]+>', '', title).strip()
 
-                # Bóc tách tags
                 tags = []
                 for match in re.finditer(r'#(\w+)', caption or title, re.UNICODE):
                     t = match.group(0)
@@ -318,24 +392,42 @@ class MovieApiServer:
                     height=getattr(media, "height", 0) or 0,
                     tags=",".join(tags),
                     has_thumb=has_thumb,
-                    created_at=created_at
+                    created_at=created_at,
+                    topic_id=tid,
+                    topic_name=tname,
                 )
-                count += 1
+                total_count += 1
 
-            try:
-                async for msg in user.get_discussion_replies(group_id, topic_id, limit=2000):
-                    await process_msg(msg)
-            except Exception as e_disc:
-                logger.warning(f"[MovieAPI] get_discussion_replies không khả dụng: {e_disc}. Chuyển sang get_chat_history...")
-                async for msg in user.get_chat_history(group_id, limit=2000):
-                    if getattr(msg, "reply_to_message_id", None) == topic_id or getattr(msg, "message_thread_id", None) == topic_id:
-                        await process_msg(msg)
+            fallback_needed = False
+            for tid, tname in scan_topics:
+                self._sync_status = f"Đang quét: {tname} ({total_count} phim)..."
+                try:
+                    async for msg in user.get_discussion_replies(group_id, tid, limit=1000):
+                        await process_msg(msg, tid, tname)
+                except Exception as e_disc:
+                    logger.warning(f"[MovieAPI] get_discussion_replies({tid}) không khả dụng: {e_disc}")
+                    fallback_needed = True
 
-            logger.info(f"[MovieAPI] Quét xong {count} video trong kho phim!")
+            if fallback_needed and total_count == 0:
+                self._sync_status = "Đang quét lịch sử nhóm gốc..."
+                async for msg in user.get_chat_history(group_id, limit=3000):
+                    tid = (
+                        getattr(msg, "message_thread_id", None)
+                        or getattr(msg, "reply_to_top_message_id", None)
+                        or getattr(msg, "reply_to_message_id", None)
+                        or 0
+                    )
+                    if target_topic_id and tid != target_topic_id:
+                        continue
+                    tname = topic_map.get(tid, f"Topic #{tid}" if tid else "Chung")
+                    await process_msg(msg, tid, tname)
+
+            logger.info(f"[MovieAPI] Quét xong {total_count} video qua {len(scan_topics)} topic!")
         except Exception as e:
             logger.error(f"[MovieAPI] Lỗi quét kho phim Telegram: {e}")
         finally:
             self._is_syncing = False
+            self._sync_status = ""
 
     async def get_thumbnail(self, request: web.Request):
         msg_id_str = request.match_info.get("id")

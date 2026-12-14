@@ -3,40 +3,50 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>MovieBot Vault — Kho Phim Trực Tuyến</title>
+  <title>MovieBot Vault — Kho Phim Telegram</title>
   <style>
     :root {
-      --bg: #0b0d12;
-      --surface: #141821;
-      --surface-2: #1b2130;
+      --bg: #090b10;
+      --surface: #121620;
+      --surface-2: #191f2e;
+      --surface-3: #222a3d;
       --border: rgba(255, 255, 255, 0.08);
-      --text: #f1f5f9;
+      --border-strong: rgba(255, 255, 255, 0.16);
+      --text: #f8fafc;
       --muted: #94a3b8;
       --accent: #f97316;
+      --accent-soft: rgba(249, 115, 22, 0.14);
       --accent-hover: #ea580c;
-      --success: #22c55e;
+      --green: #22c55e;
+      --blue: #38bdf8;
       --radius: 14px;
+      --shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
-      background: var(--bg);
+      background:
+        radial-gradient(circle at 12% -10%, rgba(249, 115, 22, 0.12), transparent 36%),
+        radial-gradient(circle at 88% 0%, rgba(56, 189, 248, 0.08), transparent 32%),
+        var(--bg);
       color: var(--text);
       min-height: 100vh;
       line-height: 1.5;
     }
+
+    /* Header */
     header {
       position: sticky;
       top: 0;
       z-index: 40;
-      background: rgba(11, 13, 18, 0.88);
-      backdrop-filter: blur(12px);
+      background: rgba(9, 11, 16, 0.86);
+      backdrop-filter: blur(16px);
       border-bottom: 1px solid var(--border);
     }
     .nav-wrap {
-      max-width: 1360px;
+      max-width: 1400px;
       margin: 0 auto;
-      padding: 14px 20px;
+      padding: 12px 20px;
       display: flex;
       flex-wrap: wrap;
       align-items: center;
@@ -46,91 +56,177 @@
     .brand {
       display: flex;
       align-items: center;
-      gap: 10px;
+      gap: 11px;
       font-weight: 700;
       font-size: 1.15rem;
       letter-spacing: -0.02em;
     }
     .brand-badge {
-      width: 34px;
-      height: 34px;
-      border-radius: 10px;
+      width: 36px;
+      height: 36px;
+      border-radius: 11px;
       background: linear-gradient(135deg, var(--accent), #ef4444);
       display: grid;
       place-items: center;
       font-size: 1.1rem;
+      box-shadow: 0 4px 16px rgba(249, 115, 22, 0.35);
+    }
+    .brand-sub {
+      font-size: 0.72rem;
+      font-weight: 500;
+      color: var(--muted);
+      display: block;
+      line-height: 1.1;
     }
     .tabs {
       display: flex;
-      gap: 8px;
+      gap: 4px;
       background: var(--surface);
       padding: 4px;
-      border-radius: 10px;
+      border-radius: 11px;
       border: 1px solid var(--border);
     }
     .tab-btn {
       border: none;
       background: transparent;
       color: var(--muted);
-      padding: 7px 14px;
+      padding: 7px 15px;
       border-radius: 8px;
-      font-size: 0.9rem;
+      font-size: 0.88rem;
       font-weight: 600;
       cursor: pointer;
-      transition: 0.2s;
+      transition: 0.18s ease;
     }
+    .tab-btn:hover { color: var(--text); }
     .tab-btn.active {
       background: var(--accent);
       color: #fff;
+      box-shadow: 0 2px 10px rgba(249, 115, 22, 0.3);
     }
+
     .search-bar {
       display: flex;
+      align-items: center;
       gap: 8px;
       flex: 1;
       max-width: 440px;
       min-width: 240px;
+      position: relative;
+    }
+    .search-input-wrap {
+      position: relative;
+      flex: 1;
+      display: flex;
+      align-items: center;
+    }
+    .search-icon {
+      position: absolute;
+      left: 12px;
+      color: var(--muted);
+      font-size: 0.9rem;
+      pointer-events: none;
     }
     .search-bar input {
-      flex: 1;
+      width: 100%;
       background: var(--surface);
       border: 1px solid var(--border);
       color: var(--text);
-      padding: 9px 14px;
+      padding: 9px 34px 9px 34px;
       border-radius: 10px;
       outline: none;
-      font-size: 0.92rem;
+      font-size: 0.9rem;
+      transition: border-color 0.18s;
     }
     .search-bar input:focus { border-color: var(--accent); }
+    .clear-search {
+      position: absolute;
+      right: 8px;
+      background: transparent;
+      border: none;
+      color: var(--muted);
+      cursor: pointer;
+      font-size: 0.95rem;
+      padding: 4px;
+      display: none;
+    }
+    .clear-search.visible { display: block; }
+
     .btn {
       border: 1px solid var(--border);
       background: var(--surface-2);
       color: var(--text);
-      padding: 9px 14px;
+      padding: 8px 13px;
       border-radius: 10px;
-      font-size: 0.88rem;
+      font-size: 0.86rem;
       font-weight: 600;
       cursor: pointer;
-      transition: 0.2s;
+      transition: 0.18s ease;
       display: inline-flex;
       align-items: center;
       gap: 6px;
       white-space: nowrap;
+      text-decoration: none;
     }
-    .btn:hover { border-color: rgba(255, 255, 255, 0.22); }
+    .btn:hover { border-color: var(--border-strong); background: var(--surface-3); }
     .btn-primary {
       background: var(--accent);
       border-color: var(--accent);
       color: #fff;
     }
-    .btn-primary:hover { background: var(--accent-hover); }
+    .btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
     .btn:disabled { opacity: 0.55; cursor: not-allowed; }
 
+    /* Main */
     main {
-      max-width: 1360px;
+      max-width: 1400px;
       margin: 0 auto;
-      padding: 20px;
+      padding: 18px 20px 40px;
     }
-    .stats-bar {
+
+    /* Topics Bar */
+    .topics-bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      overflow-x: auto;
+      padding: 4px 2px 14px;
+      scrollbar-width: thin;
+      scrollbar-color: var(--surface-3) transparent;
+    }
+    .topic-chip {
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--muted);
+      padding: 7px 13px;
+      border-radius: 999px;
+      font-size: 0.84rem;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      transition: 0.18s ease;
+    }
+    .topic-chip:hover {
+      color: var(--text);
+      border-color: var(--border-strong);
+    }
+    .topic-chip.active {
+      background: var(--accent-soft);
+      color: #fdba74;
+      border-color: rgba(249, 115, 22, 0.55);
+    }
+    .topic-count {
+      font-size: 0.74rem;
+      background: rgba(255, 255, 255, 0.08);
+      padding: 1px 7px;
+      border-radius: 999px;
+      color: var(--text);
+    }
+
+    /* Toolbar & Stats */
+    .toolbar {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
@@ -140,17 +236,29 @@
       border: 1px solid var(--border);
       border-radius: var(--radius);
       padding: 12px 16px;
-      margin-bottom: 20px;
-      font-size: 0.88rem;
-      color: var(--muted);
+      margin-bottom: 18px;
     }
     .stats-items {
       display: flex;
       flex-wrap: wrap;
-      gap: 16px;
+      gap: 14px;
       align-items: center;
+      font-size: 0.86rem;
+      color: var(--muted);
     }
     .stat-pill strong { color: var(--text); }
+    .active-filter-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: rgba(56, 189, 248, 0.14);
+      color: #7dd3fc;
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 0.8rem;
+      cursor: pointer;
+    }
     .controls-row {
       display: flex;
       gap: 8px;
@@ -163,13 +271,38 @@
       color: var(--text);
       padding: 8px 12px;
       border-radius: 10px;
-      font-size: 0.88rem;
+      font-size: 0.86rem;
       outline: none;
+      cursor: pointer;
+    }
+    .view-toggle {
+      display: flex;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 3px;
+      gap: 2px;
+    }
+    .view-btn {
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      padding: 5px 10px;
+      border-radius: 7px;
+      font-size: 0.84rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: 0.15s;
+    }
+    .view-btn.active {
+      background: var(--surface-3);
+      color: var(--text);
     }
 
+    /* Grid View */
     .grid {
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+      grid-template-columns: repeat(auto-fill, minmax(235px, 1fr));
       gap: 16px;
     }
     .card {
@@ -178,18 +311,19 @@
       border-radius: var(--radius);
       overflow: hidden;
       cursor: pointer;
-      transition: transform 0.18s ease, border-color 0.18s ease;
+      transition: transform 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
       display: flex;
       flex-direction: column;
     }
     .card:hover {
       transform: translateY(-3px);
-      border-color: rgba(249, 115, 22, 0.5);
+      border-color: rgba(249, 115, 22, 0.55);
+      box-shadow: var(--shadow);
     }
     .thumb-wrap {
       position: relative;
-      aspect-ratio: 16 / 10;
-      background: linear-gradient(135deg, #171c28, #0f131c);
+      aspect-ratio: 16 / 9;
+      background: linear-gradient(135deg, #161b26, #0d1018);
       overflow: hidden;
       display: grid;
       place-items: center;
@@ -199,19 +333,42 @@
       height: 100%;
       object-fit: cover;
       display: block;
+      transition: transform 0.3s ease;
     }
+    .card:hover .thumb-wrap img { transform: scale(1.03); }
     .thumb-fallback {
       color: var(--muted);
       font-size: 2rem;
-      opacity: 0.5;
+      opacity: 0.45;
+    }
+    .play-overlay {
+      position: absolute;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.35);
+      display: grid;
+      place-items: center;
+      opacity: 0;
+      transition: opacity 0.2s;
+    }
+    .card:hover .play-overlay { opacity: 1; }
+    .play-circle {
+      width: 44px;
+      height: 44px;
+      border-radius: 50%;
+      background: rgba(249, 115, 22, 0.92);
+      color: #fff;
+      display: grid;
+      place-items: center;
+      font-size: 1.05rem;
+      box-shadow: 0 4px 18px rgba(0, 0, 0, 0.5);
     }
     .badge-duration {
       position: absolute;
       right: 8px;
       bottom: 8px;
-      background: rgba(0, 0, 0, 0.78);
+      background: rgba(0, 0, 0, 0.8);
       color: #fff;
-      font-size: 0.75rem;
+      font-size: 0.74rem;
       font-weight: 600;
       padding: 2px 7px;
       border-radius: 6px;
@@ -220,22 +377,38 @@
       position: absolute;
       left: 8px;
       top: 8px;
-      background: rgba(249, 115, 22, 0.9);
+      background: rgba(249, 115, 22, 0.92);
       color: #fff;
       font-size: 0.7rem;
       font-weight: 700;
-      padding: 2px 6px;
+      padding: 2px 7px;
       border-radius: 6px;
     }
+    .badge-topic {
+      position: absolute;
+      right: 8px;
+      top: 8px;
+      background: rgba(15, 23, 42, 0.82);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      color: #e2e8f0;
+      font-size: 0.69rem;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 6px;
+      max-width: 56%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
     .card-body {
-      padding: 12px;
+      padding: 12px 13px;
       display: flex;
       flex-direction: column;
-      gap: 6px;
+      gap: 7px;
       flex: 1;
     }
     .card-title {
-      font-size: 0.94rem;
+      font-size: 0.93rem;
       font-weight: 600;
       display: -webkit-box;
       -webkit-line-clamp: 2;
@@ -244,7 +417,7 @@
     }
     .card-meta {
       margin-top: auto;
-      font-size: 0.78rem;
+      font-size: 0.77rem;
       color: var(--muted);
       display: flex;
       justify-content: space-between;
@@ -256,12 +429,102 @@
       gap: 4px;
     }
     .tag {
-      font-size: 0.72rem;
+      font-size: 0.71rem;
       background: var(--surface-2);
       color: #cbd5e1;
       padding: 2px 7px;
       border-radius: 999px;
       border: 1px solid var(--border);
+      cursor: pointer;
+    }
+    .tag:hover {
+      border-color: var(--accent);
+      color: #fdba74;
+    }
+
+    /* List View */
+    .list-view {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .list-row {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 10px 14px;
+      display: grid;
+      grid-template-columns: 140px 1fr auto;
+      gap: 14px;
+      align-items: center;
+      cursor: pointer;
+      transition: border-color 0.16s, background 0.16s;
+    }
+    .list-row:hover {
+      border-color: rgba(249, 115, 22, 0.5);
+      background: var(--surface-2);
+    }
+    .list-thumb {
+      position: relative;
+      width: 140px;
+      aspect-ratio: 16 / 9;
+      border-radius: 8px;
+      overflow: hidden;
+      background: #0d1018;
+      display: grid;
+      place-items: center;
+    }
+    .list-thumb img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+    .list-main {
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .list-title {
+      font-weight: 600;
+      font-size: 0.96rem;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .list-sub {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      font-size: 0.8rem;
+      color: var(--muted);
+      align-items: center;
+    }
+    .list-actions {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+
+    @media (max-width: 720px) {
+      .list-row {
+        grid-template-columns: 104px 1fr;
+      }
+      .list-thumb { width: 104px; }
+      .list-actions { display: none; }
+    }
+
+    /* Skeleton */
+    .skeleton {
+      background: linear-gradient(90deg, var(--surface) 25%, var(--surface-2) 50%, var(--surface) 75%);
+      background-size: 200% 100%;
+      animation: shimmer 1.2s infinite;
+      border-radius: var(--radius);
+      height: 230px;
+    }
+    @keyframes shimmer {
+      0% { background-position: 200% 0; }
+      100% { background-position: -200% 0; }
     }
 
     .pagination {
@@ -284,8 +547,8 @@
     .modal-backdrop {
       position: fixed;
       inset: 0;
-      background: rgba(0, 0, 0, 0.82);
-      backdrop-filter: blur(6px);
+      background: rgba(0, 0, 0, 0.84);
+      backdrop-filter: blur(8px);
       z-index: 100;
       display: none;
       align-items: center;
@@ -295,14 +558,15 @@
     .modal-backdrop.open { display: flex; }
     .modal {
       width: 100%;
-      max-width: 980px;
+      max-width: 1020px;
       background: var(--surface);
-      border: 1px solid var(--border);
+      border: 1px solid var(--border-strong);
       border-radius: 16px;
       overflow: hidden;
       max-height: 92vh;
       display: flex;
       flex-direction: column;
+      box-shadow: var(--shadow);
     }
     .modal-header {
       padding: 14px 18px;
@@ -319,9 +583,9 @@
       color: var(--text);
       width: 34px;
       height: 34px;
-      border-radius: 8px;
+      border-radius: 9px;
       cursor: pointer;
-      font-size: 1.1rem;
+      font-size: 1rem;
     }
     .modal-body {
       padding: 16px 18px;
@@ -334,17 +598,29 @@
       border-radius: 10px;
       outline: none;
     }
-    .video-info {
+    .player-meta-bar {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
       margin-top: 12px;
-      font-size: 0.86rem;
+    }
+    .video-info {
+      margin-top: 10px;
+      font-size: 0.85rem;
       color: var(--muted);
       white-space: pre-wrap;
+      background: var(--bg);
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
     }
     .ep-list {
       display: flex;
       flex-wrap: wrap;
       gap: 8px;
-      margin-top: 12px;
+      margin-top: 14px;
     }
     .toast {
       position: fixed;
@@ -358,6 +634,7 @@
       font-size: 0.88rem;
       z-index: 200;
       display: none;
+      box-shadow: var(--shadow);
     }
     .toast.show { display: block; }
   </style>
@@ -367,7 +644,10 @@
     <div class="nav-wrap">
       <div class="brand">
         <div class="brand-badge">🎬</div>
-        <span>MovieBot Vault</span>
+        <div>
+          <span>MovieBot Vault</span>
+          <span class="brand-sub">Telegram Cloud Cinema</span>
+        </div>
       </div>
 
       <div class="tabs">
@@ -376,29 +656,47 @@
       </div>
 
       <form class="search-bar" id="searchForm">
-        <input type="text" id="searchInput" placeholder="Tìm tên phim hoặc từ khóa..." />
+        <div class="search-input-wrap">
+          <span class="search-icon">🔍</span>
+          <input type="text" id="searchInput" placeholder="Tìm tên phim, #tag, topic..." />
+          <button type="button" class="clear-search" id="clearSearchBtn" title="Xóa tìm kiếm">✕</button>
+        </div>
         <button type="submit" class="btn btn-primary">Tìm</button>
       </form>
     </div>
   </header>
 
   <main>
-    <div class="stats-bar">
+    <!-- Topic chips bar -->
+    <div class="topics-bar" id="topicsBar"></div>
+
+    <!-- Stats & Controls -->
+    <div class="toolbar">
       <div class="stats-items" id="statsText">
-        <span class="stat-pill">Đang tải thông tin kho phim...</span>
+        <span class="stat-pill">Đang kết nối máy chủ...</span>
       </div>
       <div class="controls-row" id="vaultControls">
-        <select id="sortSelect">
-          <option value="upload_desc">Mới tải lên</option>
-          <option value="upload_asc">Cũ nhất</option>
-          <option value="size_desc">Dung lượng lớn</option>
-          <option value="title_asc">Tên A-Z</option>
+        <select id="sortSelect" title="Sắp xếp">
+          <option value="upload_desc">🕒 Mới tải lên</option>
+          <option value="upload_asc">📅 Cũ nhất</option>
+          <option value="size_desc">💾 Dung lượng lớn nhất</option>
+          <option value="size_asc">🪶 Dung lượng nhỏ nhất</option>
+          <option value="duration_desc">⏱ Thời lượng dài nhất</option>
+          <option value="duration_asc">⚡ Thời lượng ngắn nhất</option>
+          <option value="name_asc">🔤 Tên A → Z</option>
+          <option value="name_desc">🔤 Tên Z → A</option>
         </select>
+
+        <div class="view-toggle" title="Chế độ hiển thị">
+          <button type="button" class="view-btn active" data-view="grid" id="viewGridBtn">⊞ Grid</button>
+          <button type="button" class="view-btn" data-view="list" id="viewListBtn">☰ List</button>
+        </div>
+
         <button class="btn" id="syncBtn" type="button">🔄 Đồng bộ kho</button>
       </div>
     </div>
 
-    <div id="grid" class="grid"></div>
+    <div id="moviesContainer" class="grid"></div>
     <div id="emptyState" class="empty" style="display:none;">Không tìm thấy phim phù hợp.</div>
 
     <div class="pagination" id="pagination" style="display:none;">
@@ -408,7 +706,7 @@
     </div>
   </main>
 
-  <!-- Video Player Modal -->
+  <!-- Video Player / Detail Modal -->
   <div class="modal-backdrop" id="playerModal">
     <div class="modal">
       <div class="modal-header">
@@ -424,22 +722,30 @@
   <script>
     const state = {
       tab: "vault",
+      view: localStorage.getItem("mb_view") || "grid",
       page: 1,
       pages: 1,
       search: "",
       sortBy: "upload_desc",
-      tag: ""
+      tag: "",
+      topicId: 0,
+      topics: [],
+      totalAllMovies: 0,
+      syncTimer: null
     };
 
-    const grid = document.getElementById("grid");
+    const container = document.getElementById("moviesContainer");
     const emptyState = document.getElementById("emptyState");
     const pagination = document.getElementById("pagination");
     const pageInfo = document.getElementById("pageInfo");
     const statsText = document.getElementById("statsText");
+    const topicsBar = document.getElementById("topicsBar");
     const vaultControls = document.getElementById("vaultControls");
     const playerModal = document.getElementById("playerModal");
     const modalTitle = document.getElementById("modalTitle");
     const modalBody = document.getElementById("modalBody");
+    const searchInput = document.getElementById("searchInput");
+    const clearSearchBtn = document.getElementById("clearSearchBtn");
     const toastEl = document.getElementById("toast");
 
     function showToast(msg) {
@@ -470,70 +776,231 @@
       }[c]));
     }
 
+    function applyViewMode(mode) {
+      state.view = mode;
+      localStorage.setItem("mb_view", mode);
+      document.getElementById("viewGridBtn").classList.toggle("active", mode === "grid");
+      document.getElementById("viewListBtn").classList.toggle("active", mode === "list");
+      container.className = (state.tab === "vault" && mode === "list") ? "list-view" : "grid";
+    }
+
+    function renderSkeletons() {
+      container.className = "grid";
+      container.innerHTML = Array.from({ length: 8 }).map(() => `<div class="skeleton"></div>`).join("");
+    }
+
+    function renderTopicsBar() {
+      if (state.tab !== "vault") {
+        topicsBar.style.display = "none";
+        return;
+      }
+      topicsBar.style.display = "flex";
+      const allActive = state.topicId === 0 ? "active" : "";
+      let html = `
+        <button class="topic-chip ${allActive}" data-topic="0">
+          <span>🗂 Tất cả Topic</span>
+          <span class="topic-count">${state.totalAllMovies}</span>
+        </button>
+      `;
+      for (const t of state.topics) {
+        const active = Number(state.topicId) === Number(t.topic_id) ? "active" : "";
+        html += `
+          <button class="topic-chip ${active}" data-topic="${t.topic_id}">
+            <span>📁 ${escapeHtml(t.title)}</span>
+            <span class="topic-count">${t.movie_count || 0}</span>
+          </button>
+        `;
+      }
+      html += `<button class="topic-chip" id="refreshTopicsBtn" title="Quét lại danh sách topic từ Telegram">↻ Làm mới topic</button>`;
+      topicsBar.innerHTML = html;
+
+      topicsBar.querySelectorAll(".topic-chip[data-topic]").forEach(btn => {
+        btn.onclick = () => {
+          state.topicId = Number(btn.dataset.topic || 0);
+          state.page = 1;
+          renderTopicsBar();
+          loadVault();
+        };
+      });
+
+      const refreshBtn = document.getElementById("refreshTopicsBtn");
+      if (refreshBtn) {
+        refreshBtn.onclick = async () => {
+          refreshBtn.textContent = "⏳ Đang quét...";
+          await loadTopics(true);
+        };
+      }
+    }
+
+    async function loadTopics(forceRefresh = false) {
+      try {
+        const res = await fetch(`/api/topics${forceRefresh ? "?refresh=1" : ""}`);
+        const data = await res.json();
+        state.topics = data.topics || [];
+        renderTopicsBar();
+      } catch (e) {
+        console.error(e);
+      }
+    }
+
     async function loadStats() {
       try {
         const res = await fetch("/api/stats");
         const data = await res.json();
+        state.totalAllMovies = data.total_movies ?? 0;
+
+        const tagChip = state.tag
+          ? `<span class="active-filter-pill" id="clearTagPill">🏷 ${escapeHtml(state.tag)} ✕</span>`
+          : "";
+        const syncText = data.is_syncing
+          ? `<span class="stat-pill" style="color:var(--accent)">⏳ ${escapeHtml(data.sync_status || "Đang đồng bộ...")}</span>`
+          : "";
+
         statsText.innerHTML = `
           <span class="stat-pill">🟢 <strong>${escapeHtml(data.server || "MovieBot")}</strong></span>
-          <span class="stat-pill">🎞 Tổng phim: <strong>${data.total_movies ?? 0}</strong></span>
+          <span class="stat-pill">🎞 Tổng kho: <strong>${state.totalAllMovies}</strong></span>
           <span class="stat-pill">💾 Dung lượng: <strong>${formatBytes(data.total_bytes || 0)}</strong></span>
-          ${data.is_syncing ? '<span class="stat-pill" style="color:var(--accent)">⏳ Đang đồng bộ...</span>' : ""}
+          ${tagChip}
+          ${syncText}
         `;
+
+        const clearTagPill = document.getElementById("clearTagPill");
+        if (clearTagPill) {
+          clearTagPill.onclick = () => {
+            state.tag = "";
+            state.page = 1;
+            loadStats();
+            loadVault();
+          };
+        }
+
+        const syncBtn = document.getElementById("syncBtn");
+        if (data.is_syncing) {
+          syncBtn.disabled = true;
+          syncBtn.textContent = "⏳ Đang đồng bộ...";
+          if (!state.syncTimer) {
+            state.syncTimer = setInterval(async () => {
+              await loadStats();
+            }, 2200);
+          }
+        } else {
+          syncBtn.disabled = false;
+          syncBtn.textContent = state.topicId > 0 ? "🔄 Quét topic này" : "🔄 Đồng bộ tất cả";
+          if (state.syncTimer) {
+            clearInterval(state.syncTimer);
+            state.syncTimer = null;
+            await loadTopics(false);
+            await loadVault();
+          }
+        }
+        renderTopicsBar();
       } catch (e) {
-        statsText.innerHTML = `<span class="stat-pill">⚠️ Không tải được thống kê server</span>`;
+        statsText.innerHTML = `<span class="stat-pill">⚠️ Mất kết nối tới server</span>`;
       }
     }
 
+    function bindTagClicks(rootEl) {
+      rootEl.querySelectorAll(".tag[data-tag]").forEach(el => {
+        el.onclick = e => {
+          e.stopPropagation();
+          state.tag = el.dataset.tag;
+          state.page = 1;
+          loadStats();
+          loadVault();
+        };
+      });
+    }
+
     async function loadVault() {
-      grid.innerHTML = "";
+      renderSkeletons();
       emptyState.style.display = "none";
       const params = new URLSearchParams({
         page: state.page,
-        limit: 24,
+        limit: state.view === "list" ? 30 : 24,
         sort_by: state.sortBy
       });
       if (state.search) params.set("search", state.search);
       if (state.tag) params.set("tag", state.tag);
+      if (state.topicId > 0) params.set("topic_id", state.topicId);
 
       try {
         const res = await fetch(`/api/movies?${params.toString()}`);
         const data = await res.json();
         const items = data.items || [];
         state.pages = data.pages || 1;
+        applyViewMode(state.view);
+        container.innerHTML = "";
 
         if (!items.length) {
+          emptyState.textContent = state.totalAllMovies === 0
+            ? "Kho phim chưa có dữ liệu. Bấm '🔄 Đồng bộ tất cả' để quét các topic từ nhóm Telegram!"
+            : "Không tìm thấy phim phù hợp với bộ lọc hiện tại.";
           emptyState.style.display = "block";
           pagination.style.display = "none";
           return;
         }
 
         for (const item of items) {
-          const card = document.createElement("div");
-          card.className = "card";
           const resLabel = item.height ? `${item.height}p` : "";
           const durLabel = formatDuration(item.duration);
-          const tagsHtml = (item.tags || []).slice(0, 3).map(t => `<span class="tag">${escapeHtml(t)}</span>`).join("");
+          const topicLabel = item.topic_name || (item.topic_id ? `Topic #${item.topic_id}` : "");
+          const tagsHtml = (item.tags || []).slice(0, 4).map(t =>
+            `<span class="tag" data-tag="${escapeHtml(t)}">${escapeHtml(t)}</span>`
+          ).join("");
 
-          card.innerHTML = `
-            <div class="thumb-wrap">
-              ${item.has_thumb
-                ? `<img src="/api/movies/${item.id}/thumbnail" loading="lazy" alt="${escapeHtml(item.title)}" onerror="this.style.display='none';this.nextElementSibling.style.display='block';" /><div class="thumb-fallback" style="display:none;">🎬</div>`
-                : `<div class="thumb-fallback">🎬</div>`}
-              ${resLabel ? `<span class="badge-res">${escapeHtml(resLabel)}</span>` : ""}
-              ${durLabel ? `<span class="badge-duration">${durLabel}</span>` : ""}
-            </div>
-            <div class="card-body">
-              <div class="card-title">${escapeHtml(item.title || item.file_name)}</div>
-              <div class="tags">${tagsHtml}</div>
-              <div class="card-meta">
-                <span>${formatBytes(item.file_size)}</span>
-                <span>#${item.id}</span>
+          if (state.view === "list") {
+            const row = document.createElement("div");
+            row.className = "list-row";
+            row.innerHTML = `
+              <div class="list-thumb">
+                ${item.has_thumb
+                  ? `<img src="/api/movies/${item.id}/thumbnail" loading="lazy" alt="${escapeHtml(item.title)}" onerror="this.style.display='none';this.nextElementSibling.style.display='block';" /><div class="thumb-fallback" style="display:none;font-size:1.4rem;">🎬</div>`
+                  : `<div class="thumb-fallback" style="font-size:1.4rem;">🎬</div>`}
+                ${durLabel ? `<span class="badge-duration">${durLabel}</span>` : ""}
               </div>
-            </div>
-          `;
-          card.onclick = () => openPlayer(item);
-          grid.appendChild(card);
+              <div class="list-main">
+                <div class="list-title">${escapeHtml(item.title || item.file_name)}</div>
+                <div class="list-sub">
+                  ${topicLabel ? `<span class="tag">${escapeHtml(topicLabel)}</span>` : ""}
+                  ${resLabel ? `<span>📺 ${escapeHtml(resLabel)}</span>` : ""}
+                  <span>💾 ${formatBytes(item.file_size)}</span>
+                  <span>🕒 ${escapeHtml((item.created_at || "").slice(0, 16))}</span>
+                </div>
+                ${tagsHtml ? `<div class="tags">${tagsHtml}</div>` : ""}
+              </div>
+              <div class="list-actions">
+                <span class="btn btn-primary">▶ Xem</span>
+              </div>
+            `;
+            bindTagClicks(row);
+            row.onclick = () => openPlayer(item);
+            container.appendChild(row);
+          } else {
+            const card = document.createElement("div");
+            card.className = "card";
+            card.innerHTML = `
+              <div class="thumb-wrap">
+                ${item.has_thumb
+                  ? `<img src="/api/movies/${item.id}/thumbnail" loading="lazy" alt="${escapeHtml(item.title)}" onerror="this.style.display='none';this.nextElementSibling.style.display='block';" /><div class="thumb-fallback" style="display:none;">🎬</div>`
+                  : `<div class="thumb-fallback">🎬</div>`}
+                <div class="play-overlay"><div class="play-circle">▶</div></div>
+                ${resLabel ? `<span class="badge-res">${escapeHtml(resLabel)}</span>` : ""}
+                ${topicLabel ? `<span class="badge-topic">${escapeHtml(topicLabel)}</span>` : ""}
+                ${durLabel ? `<span class="badge-duration">${durLabel}</span>` : ""}
+              </div>
+              <div class="card-body">
+                <div class="card-title">${escapeHtml(item.title || item.file_name)}</div>
+                ${tagsHtml ? `<div class="tags">${tagsHtml}</div>` : ""}
+                <div class="card-meta">
+                  <span>💾 ${formatBytes(item.file_size)}</span>
+                  <span>#${item.id}</span>
+                </div>
+              </div>
+            `;
+            bindTagClicks(card);
+            card.onclick = () => openPlayer(item);
+            container.appendChild(card);
+          }
         }
 
         pagination.style.display = "flex";
@@ -541,13 +1008,14 @@
         document.getElementById("prevBtn").disabled = state.page <= 1;
         document.getElementById("nextBtn").disabled = state.page >= state.pages;
       } catch (e) {
+        container.innerHTML = "";
         emptyState.textContent = "Lỗi tải danh sách phim: " + e.message;
         emptyState.style.display = "block";
       }
     }
 
     async function loadExternal() {
-      grid.innerHTML = "";
+      renderSkeletons();
       emptyState.style.display = "none";
       const url = state.search
         ? `/api/external/search?q=${encodeURIComponent(state.search)}`
@@ -557,8 +1025,11 @@
         const res = await fetch(url);
         const data = await res.json();
         const items = data.items || [];
+        container.className = "grid";
+        container.innerHTML = "";
 
         if (!items.length) {
+          emptyState.textContent = "Không tìm thấy phim trên KKPhim.";
           emptyState.style.display = "block";
           pagination.style.display = "none";
           return;
@@ -584,7 +1055,7 @@
             </div>
           `;
           card.onclick = () => openExternalDetail(item.slug);
-          grid.appendChild(card);
+          container.appendChild(card);
         }
 
         pagination.style.display = state.search ? "none" : "flex";
@@ -592,17 +1063,39 @@
         document.getElementById("prevBtn").disabled = state.page <= 1;
         document.getElementById("nextBtn").disabled = false;
       } catch (e) {
+        container.innerHTML = "";
         emptyState.textContent = "Lỗi tải KKPhim: " + e.message;
         emptyState.style.display = "block";
       }
     }
 
     function openPlayer(item) {
+      const streamUrl = `${location.origin}/api/movies/${item.id}/stream`;
       modalTitle.textContent = item.title || item.file_name;
       modalBody.innerHTML = `
         <video controls autoplay playsinline src="/api/movies/${item.id}/stream"></video>
+        <div class="player-meta-bar">
+          <div style="display:flex;gap:8px;flex-wrap:wrap;font-size:0.82rem;color:var(--muted);">
+            ${item.topic_name ? `<span class="tag">📁 ${escapeHtml(item.topic_name)}</span>` : ""}
+            ${item.height ? `<span class="tag">📺 ${item.width}×${item.height}</span>` : ""}
+            <span class="tag">💾 ${formatBytes(item.file_size)}</span>
+            ${item.duration ? `<span class="tag">⏱ ${formatDuration(item.duration)}</span>` : ""}
+          </div>
+          <div style="display:flex;gap:8px;">
+            <button class="btn" id="copyStreamBtn">🔗 Copy Link Stream</button>
+            <a class="btn btn-primary" href="/api/movies/${item.id}/stream" download="${escapeHtml(item.file_name)}">⬇ Tải về</a>
+          </div>
+        </div>
         <div class="video-info">${escapeHtml(item.caption || item.file_name)}</div>
       `;
+      document.getElementById("copyStreamBtn").onclick = async () => {
+        try {
+          await navigator.clipboard.writeText(streamUrl);
+          showToast("Đã copy link stream!");
+        } catch {
+          showToast(streamUrl);
+        }
+      };
       playerModal.classList.add("open");
     }
 
@@ -659,6 +1152,7 @@
 
     document.getElementById("closeModal").onclick = closeModal;
     playerModal.onclick = e => { if (e.target === playerModal) closeModal(); };
+    document.addEventListener("keydown", e => { if (e.key === "Escape") closeModal(); });
 
     document.querySelectorAll(".tab-btn").forEach(btn => {
       btn.onclick = () => {
@@ -667,13 +1161,35 @@
         state.tab = btn.dataset.tab;
         state.page = 1;
         vaultControls.style.display = state.tab === "vault" ? "flex" : "none";
+        renderTopicsBar();
         refresh();
       };
     });
 
+    document.getElementById("viewGridBtn").onclick = () => { applyViewMode("grid"); loadVault(); };
+    document.getElementById("viewListBtn").onclick = () => { applyViewMode("list"); loadVault(); };
+
+    let searchDebounce = null;
+    searchInput.addEventListener("input", () => {
+      clearSearchBtn.classList.toggle("visible", searchInput.value.length > 0);
+      clearTimeout(searchDebounce);
+      searchDebounce = setTimeout(() => {
+        state.search = searchInput.value.trim();
+        state.page = 1;
+        refresh();
+      }, 380);
+    });
+    clearSearchBtn.onclick = () => {
+      searchInput.value = "";
+      clearSearchBtn.classList.remove("visible");
+      state.search = "";
+      state.page = 1;
+      refresh();
+    };
     document.getElementById("searchForm").onsubmit = e => {
       e.preventDefault();
-      state.search = document.getElementById("searchInput").value.trim();
+      clearTimeout(searchDebounce);
+      state.search = searchInput.value.trim();
       state.page = 1;
       refresh();
     };
@@ -695,14 +1211,18 @@
       const btn = document.getElementById("syncBtn");
       btn.disabled = true;
       try {
-        const res = await fetch("/api/movies/sync", { method: "POST" });
+        const body = state.topicId > 0 ? { topic_id: state.topicId } : {};
+        const res = await fetch("/api/movies/sync", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body)
+        });
         const data = await res.json();
         showToast(data.message || "Đã bắt đầu đồng bộ!");
-        setTimeout(loadStats, 1500);
+        await loadStats();
       } catch (e) {
         showToast("Lỗi đồng bộ: " + e.message);
-      } finally {
-        setTimeout(() => { btn.disabled = false; }, 2000);
+        btn.disabled = false;
       }
     };
 
@@ -711,7 +1231,9 @@
       else loadExternal();
     }
 
+    applyViewMode(state.view);
     loadStats();
+    loadTopics(false);
     loadVault();
   </script>
 </body>

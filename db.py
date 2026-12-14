@@ -331,18 +331,82 @@ def init_movie_vault_cache():
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_mvc_size ON movie_vault_cache(file_size DESC);")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_mvc_duration ON movie_vault_cache(duration DESC);")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_mvc_title ON movie_vault_cache(title);")
+
+        cursor.execute("PRAGMA table_info(movie_vault_cache)")
+        existing_cols = {row[1] for row in cursor.fetchall()}
+        if "topic_id" not in existing_cols:
+            cursor.execute("ALTER TABLE movie_vault_cache ADD COLUMN topic_id INTEGER DEFAULT 0")
+        if "topic_name" not in existing_cols:
+            cursor.execute("ALTER TABLE movie_vault_cache ADD COLUMN topic_name TEXT DEFAULT ''")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_mvc_topic ON movie_vault_cache(topic_id);")
+
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS vault_topics (
+                topic_id INTEGER PRIMARY KEY,
+                chat_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                icon_color INTEGER DEFAULT 0,
+                updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
         conn.commit()
+
+
+def upsert_vault_topics(chat_id: str, topics: list):
+    """Lưu danh sách các forum topic của nhóm gốc"""
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        for t in topics:
+            tid = int(t.get("topic_id") or 0)
+            if tid <= 0:
+                continue
+            cursor.execute("""
+                INSERT INTO vault_topics (topic_id, chat_id, title, icon_color, updated_at)
+                VALUES (?, ?, ?, ?, datetime('now', 'localtime'))
+                ON CONFLICT(topic_id) DO UPDATE SET
+                    chat_id=excluded.chat_id,
+                    title=excluded.title,
+                    icon_color=excluded.icon_color,
+                    updated_at=datetime('now', 'localtime')
+            """, (tid, str(chat_id), t.get("title") or f"Topic #{tid}", int(t.get("icon_color") or 0)))
+        conn.commit()
+
+
+def get_vault_topics() -> list:
+    """Lấy danh sách topic kèm số lượng video đã cache trong mỗi topic"""
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT t.topic_id, t.chat_id, t.title, t.icon_color,
+                   COUNT(m.message_id) AS movie_count
+            FROM vault_topics t
+            LEFT JOIN movie_vault_cache m ON m.topic_id = t.topic_id
+            GROUP BY t.topic_id
+            ORDER BY movie_count DESC, t.topic_id ASC
+        """)
+        rows = cursor.fetchall()
+        return [
+            {
+                "topic_id": r[0],
+                "chat_id": r[1],
+                "title": r[2],
+                "icon_color": r[3] or 0,
+                "movie_count": r[4] or 0,
+            }
+            for r in rows
+        ]
 
 
 def upsert_cached_movie(message_id: int, chat_id: str, title: str, file_name: str,
                         caption: str, file_size: int, duration: int, width: int,
-                        height: int, tags: str = '', has_thumb: int = 0, created_at: str = None):
+                        height: int, tags: str = '', has_thumb: int = 0, created_at: str = None,
+                        topic_id: int = 0, topic_name: str = ''):
     with get_connection() as conn:
         cursor = conn.cursor()
         cursor.execute("""
             INSERT INTO movie_vault_cache
-            (message_id, chat_id, title, file_name, caption, file_size, duration, width, height, tags, has_thumb, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, datetime('now', 'localtime')))
+            (message_id, chat_id, title, file_name, caption, file_size, duration, width, height, tags, has_thumb, created_at, topic_id, topic_name)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, datetime('now', 'localtime')), ?, ?)
             ON CONFLICT(message_id) DO UPDATE SET
                 chat_id=excluded.chat_id,
                 title=excluded.title,
@@ -354,21 +418,27 @@ def upsert_cached_movie(message_id: int, chat_id: str, title: str, file_name: st
                 height=excluded.height,
                 tags=excluded.tags,
                 has_thumb=excluded.has_thumb,
-                created_at=COALESCE(excluded.created_at, movie_vault_cache.created_at)
-        """, (message_id, str(chat_id), title, file_name, caption, file_size, duration, width, height, tags, has_thumb, created_at))
+                created_at=COALESCE(excluded.created_at, movie_vault_cache.created_at),
+                topic_id=CASE WHEN excluded.topic_id > 0 THEN excluded.topic_id ELSE movie_vault_cache.topic_id END,
+                topic_name=CASE WHEN excluded.topic_name != '' THEN excluded.topic_name ELSE movie_vault_cache.topic_name END
+        """, (message_id, str(chat_id), title, file_name, caption, file_size, duration, width, height, tags, has_thumb, created_at, int(topic_id or 0), topic_name or ''))
         conn.commit()
 
 
 def query_cached_movies(page: int = 1, limit: int = 30, search: str = None,
-                        sort_by: str = 'upload_desc', tag: str = None) -> dict:
+                        sort_by: str = 'upload_desc', tag: str = None, topic_id: int = None) -> dict:
     offset = max(0, (page - 1) * limit)
     conditions = []
     params = []
 
+    if topic_id is not None and int(topic_id) > 0:
+        conditions.append("topic_id = ?")
+        params.append(int(topic_id))
+
     if search and search.strip():
         s = f"%{search.strip().lower()}%"
-        conditions.append("(LOWER(title) LIKE ? OR LOWER(file_name) LIKE ? OR LOWER(caption) LIKE ? OR LOWER(tags) LIKE ?)")
-        params.extend([s, s, s, s])
+        conditions.append("(LOWER(title) LIKE ? OR LOWER(file_name) LIKE ? OR LOWER(caption) LIKE ? OR LOWER(tags) LIKE ? OR LOWER(COALESCE(topic_name, '')) LIKE ?)")
+        params.extend([s, s, s, s, s])
 
     if tag and tag.strip():
         t = f"%{tag.strip().lower()}%"
@@ -389,9 +459,9 @@ def query_cached_movies(page: int = 1, limit: int = 30, search: str = None,
         order_clause = "ORDER BY duration DESC, message_id DESC"
     elif sort_by == 'duration_asc':
         order_clause = "ORDER BY duration ASC, message_id ASC"
-    elif sort_by == 'name_asc':
+    elif sort_by in ('name_asc', 'title_asc'):
         order_clause = "ORDER BY title ASC, message_id ASC"
-    elif sort_by == 'name_desc':
+    elif sort_by in ('name_desc', 'title_desc'):
         order_clause = "ORDER BY title DESC, message_id DESC"
 
     with get_connection() as conn:
@@ -402,7 +472,7 @@ def query_cached_movies(page: int = 1, limit: int = 30, search: str = None,
 
         data_q = f"""
             SELECT message_id, chat_id, title, file_name, caption, file_size, duration,
-                   width, height, tags, has_thumb, created_at
+                   width, height, tags, has_thumb, created_at, COALESCE(topic_id, 0), COALESCE(topic_name, '')
             FROM movie_vault_cache
             {where_str}
             {order_clause}
@@ -428,6 +498,8 @@ def query_cached_movies(page: int = 1, limit: int = 30, search: str = None,
                 "tags": tag_list,
                 "has_thumb": bool(r[10]),
                 "created_at": r[11],
+                "topic_id": r[12] or 0,
+                "topic_name": r[13] or '',
             })
 
         return {
